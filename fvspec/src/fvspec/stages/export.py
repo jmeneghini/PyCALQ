@@ -23,7 +23,7 @@ from ..identity import file_digest
 from ..paths import AttemptPaths
 from ..runs import RunHandle
 from .common import _Checks, _clean, _now, finish_report, run_attempt, validate_common
-from .scan import jackknife_error, load_index, values_key
+from .scan import jackknife_error, load_index, row_flags, values_key
 
 METADATA_SCHEMA = "fvspec.spectrum-metadata/1"
 
@@ -86,7 +86,7 @@ def _review_html(run: RunHandle, science: dict[str, Any]) -> str:
                     energy = f"{central['params']['E']:.6f} (central only)"
                 else:
                     energy = ""
-                flags = [k for k in ("competing_minima", "boundary") if central.get(k)]
+                flags = row_flags(r)
                 diag = r.get("diagnostics", {})
                 flags += [k for k in ("leading_candidate", "both_states_resolved") if diag.get(k)]
                 origin = r.get("reason", "")

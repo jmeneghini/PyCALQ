@@ -85,6 +85,37 @@ def _fit_replicas(fit, central, n: int):
                            error_policy="record")
 
 
+def _central_trial(fit, x0: dict[str, float]) -> dict[str, Any]:
+    """One central minimization from ``x0``; a seam tests use to inject competitors."""
+    result = fit.fit_one(x0=x0)
+    return {"chi2": float(fit.objective.chi2(result.params)), "success": bool(result.success),
+            "params": {n: float(result.params[n]) for n in x0},
+            "message": str(getattr(result, "message", ""))}
+
+
+FLAGS = {"competing-minima": "competing_minima", "central-boundary": "boundary"}
+"""Review flags of a central search (flag name → key in a row's ``central`` record)."""
+
+
+def central_flags(central: dict[str, Any] | None) -> list[str]:
+    return [name for name, key in FLAGS.items() if (central or {}).get(key)]
+
+
+def row_flags(row: dict[str, Any]) -> list[str]:
+    """Review flags of a row: for a reused fit, the union of its source fit's flags
+    and this run's own central search (kept in ``reuse_check``)."""
+    if "ambiguity" in row:
+        return list(row["ambiguity"]["flags"])
+    flags = set(central_flags(row.get("central")))
+    if "reuse_check" in row:
+        flags |= set(central_flags(row["reuse_check"].get("central")))
+    return [name for name in FLAGS if name in flags]
+
+
+def _flagged(row: dict[str, Any], name: str) -> bool:
+    return name in row_flags(row)
+
+
 def _whitening(fit):
     """The objective's whitening (source, rank); a seam for covariance-policy tests."""
     return fit.objective.whitening
@@ -145,10 +176,10 @@ def diagnostics(row: dict[str, Any], arrays: dict[str, np.ndarray],
         and e_err is not None and e_err < d.get("energy_max_relative_error", .5)
         * params["E"]["value"])
     out["leading_candidate"] = bool(
-        out["energy_constrained"] and not row["central"].get("competing_minima", False) and resolved("A")
+        out["energy_constrained"] and not _flagged(row, "competing-minima") and resolved("A")
         and row["central"]["Q"] > d.get("leading_min_Q", .05))
-    identifiable = (not row["central"].get("boundary", False)
-                    and not row["central"].get("competing_minima", False)
+    identifiable = (not _flagged(row, "central-boundary")
+                    and not _flagged(row, "competing-minima")
                     and complete and out["replica_boundary_count"] == 0
                     and all(err(n) is not None and np.isfinite(err(n)) for n in names)
                     and e_err < params["E"]["value"])
@@ -264,11 +295,7 @@ def fit_window(series, *, level: int, key: str, model: str, preset: dict[str, An
     for i, seed in enumerate(spec["seeds"]):
         x0 = {n: float(seed[n]) for n in names}
         try:
-            result = fit.fit_one(x0=x0)
-            chisq = float(fit.objective.chi2(result.params))
-            trials.append({"seed": i, "x0": x0, "chi2": chisq, "success": bool(result.success),
-                           "params": {n: float(result.params[n]) for n in names},
-                           "message": str(getattr(result, "message", ""))})
+            trials.append({"seed": i, "x0": x0, **_central_trial(fit, x0)})
         except Exception as exc:  # noqa: BLE001 - recorded; the archived recipe skips raising seeds
             trials.append({"seed": i, "x0": x0, "error": f"{type(exc).__name__}: {exc}"})
     returned = sorted((t for t in trials if "chi2" in t), key=lambda t: t["chi2"])
@@ -303,7 +330,7 @@ def fit_window(series, *, level: int, key: str, model: str, preset: dict[str, An
         sources, rule = reuse
         found = sources.find(row, preset, rule)
         if found is not None:
-            return _reuse_row(row, found, preset, params_file, records_file)
+            return _reuse_row(row, found, preset, rule, params_file, records_file)
 
     central = fit.prepare_resampled(x0=best["params"], blas_threads=1, omp_threads=1)
     n = int(n_resamplings)
@@ -376,8 +403,15 @@ def _init_like(src, dst) -> None:
 
 
 def _reuse_row(row: dict[str, Any], found: tuple[dict, dict], preset: dict[str, Any],
-               params_file: Path | None, records_file: Path | None):
-    """Copy a complete source fit bitwise into this run; keep this run's central as a check."""
+               rule: dict[str, Any], params_file: Path | None, records_file: Path | None):
+    """Copy a complete source fit bitwise into this run, keeping both searches.
+
+    The row's parameters, replica slots, fit record, settings, ``central`` and
+    ``central_trials`` are the source's, with its origin. This run's own search
+    (all trials, its best central and flags), the reuse thresholds and the
+    decision are kept apart under ``reuse_check``. Review uses the union of the
+    two searches' flags (``ambiguity``).
+    """
     import h5py
 
     entry, source = found
@@ -389,12 +423,20 @@ def _reuse_row(row: dict[str, Any], found: tuple[dict, dict], preset: dict[str, 
               "scan_index_sha256": entry["artifacts"]["scan-index"]["sha256"],
               "fit_parameters_sha256": entry["artifacts"]["fit-parameters"]["sha256"],
               "fit_records_sha256": entry["artifacts"]["fit-records"]["sha256"]}
+    source_flags, current_flags = row_flags(source), central_flags(this_central)
+    out.pop("ambiguity", None)
     out.update(fit_id=fid, purpose=row["purpose"],
                settings_fingerprint=row["settings_fingerprint"], reused_from=origin,
                reuse_check={"central": this_central,
+                            "central_trials": row["central_trials"],
+                            "rule": {"delta_chi2": rule["delta_chi2"], "delta_E": rule["delta_E"],
+                                     "comparison": "strict"},
                             "delta_chi2": abs(source["central"]["chi2"] - this_central["chi2"]),
                             "delta_E": abs(source["central"]["params"]["E"]
-                                           - this_central["params"]["E"])})
+                                           - this_central["params"]["E"]),
+                            "decision": "reused", "flags": current_flags},
+               ambiguity={"flags": [f for f in FLAGS if f in {*source_flags, *current_flags}],
+                          "reused_fit": source_flags, "current_search": current_flags})
     group = source["hdf5"]["group"]
     with (h5py.File(entry["artifacts"]["fit-parameters"]["path"], "r") as src,
           h5py.File(params_file, "a") as dst):

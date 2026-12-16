@@ -19,7 +19,7 @@ from .errors import InputIdentityError, SelectionError, SpecError
 from .publish import publish_new
 from .specs import ChoicesFile, FitChoice
 from .stages.common import _now
-from .stages.scan import ELIGIBLE, RECORD_ATTR, find_row, load_index
+from .stages.scan import ELIGIBLE, RECORD_ATTR, find_row, load_index, row_flags
 
 
 @dataclass
@@ -43,15 +43,13 @@ def _record(path, fid: str) -> dict[str, Any]:
         return json.loads(handle[fid].attrs[RECORD_ATTR])
 
 
-AMBIGUITIES = {
-    "competing-minima": lambda row: bool(row.get("central", {}).get("competing_minima")),
-    "central-boundary": lambda row: bool(row.get("central", {}).get("boundary")),
-}
-"""Diagnostics that make a fit ambiguous: choosing one needs an explicit acknowledgement."""
-
-
 def ambiguities(row: dict[str, Any]) -> list[str]:
-    return [name for name, test in AMBIGUITIES.items() if test(row)]
+    """Diagnostics that make a fit ambiguous; choosing it needs an explicit acknowledgement.
+
+    For a reused fit this is the union of the source fit's flags and this run's
+    own central search.
+    """
+    return row_flags(row)
 
 
 def make_choice(project, scan_selector: str, fid: str, *, reviewer: str,
