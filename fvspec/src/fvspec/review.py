@@ -447,8 +447,14 @@ class Review:
             if str(op) not in entry["operators"]:
                 raise SelectionError(f"{observable!r} is not a rotated level of "
                                      f"{rotation_handle.run_id}")
-            index = SigmondLoader(str(path), group=entry["group"]).correlators
-            view = index.matrix([op]).correlator(op, op).to_real().ts
+            # Building the file's index is the slow step (~10 s for the 15 MB MDWF file);
+            # keep one per artifact digest. Reads through it are serialized.
+            index, lock = self.cache.get(
+                ("rotated-index", entry["sha256"]),
+                lambda: (SigmondLoader(str(path), group=entry["group"]).correlators,
+                         threading.Lock()))
+            with lock:
+                view = index.matrix([op]).correlator(op, op).to_real().ts
             stored = np.asarray(view.times)
             ts = view.window(stored.min(), stored.max())
             times = [int(t) for t in np.asarray(ts.coords["time"])]

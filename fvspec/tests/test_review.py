@@ -117,6 +117,11 @@ def test_loaders_read_only_the_needed_group_and_cache_by_digest(reviewed):
     ev = review.evidence(key)
     diag = review.diagonal(ev["rotation"]["run_id"], ev["observable"])
     assert ("diagonal", ev["rotation"]["artifact_sha256"], ev["observable"]) in review.cache.keys()
+    assert ("rotated-index", ev["rotation"]["artifact_sha256"]) in review.cache.keys()
+    other = review.spectrum("choices:base")["points"][1]["observable"]
+    misses = review.cache.misses
+    review.diagonal(ev["rotation"]["run_id"], other)
+    assert review.cache.misses == misses + 1     # a second level reuses the file index
     assert diag["times"] == list(range(10))
     eff = diag["effective_energy"]
     assert eff["convention"]["plot_offset"] == 0.5 and eff["convention"]["T"] == 20
@@ -436,3 +441,37 @@ def test_serve_refuses_a_public_address(reviewed):
 
     with pytest.raises(FvspecError, match="loopback"):
         serve(Project(reviewed), host="0.0.0.0")
+
+
+def test_dash_server_serves_layout_and_runs_callbacks_over_http(reviewed):
+    """The registered callbacks answer real Dash requests (Flask test client, no browser)."""
+    _need_dash()
+    from fvspec.app import create_app
+
+    app = create_app(Project(reviewed))
+    client = app.server.test_client()
+    assert client.get("/").status_code == 200
+    layout = client.get("/_dash-layout")
+    assert layout.status_code == 200 and "spectrum-graph" in layout.get_data(as_text=True)
+    deps = client.get("/_dash-dependencies").get_json()
+    assert len(deps) == 12
+    ensembles = app.fvspec_callbacks.ensemble_options()
+    resp = client.post("/_dash-update-component", json={
+        "output": "..baseline.options...overlay.options..",
+        "outputs": [{"id": "baseline", "property": "options"},
+                    {"id": "overlay", "property": "options"}],
+        "inputs": [{"id": "ensemble", "property": "value", "value": ensembles[0]["value"]}],
+        "changedPropIds": ["ensemble.value"], "state": []})
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    options = resp.get_json()["response"]["baseline"]["options"]
+    source = next(o["value"] for o in options if o["value"].startswith("export:"))
+    resp = client.post("/_dash-update-component", json={
+        "output": "..spectrum.data...choices.value..",
+        "outputs": [{"id": "spectrum", "property": "data"},
+                    {"id": "choices", "property": "value"}],
+        "inputs": [{"id": "baseline", "property": "value", "value": source}],
+        "changedPropIds": ["baseline.value"], "state": []})
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    body = resp.get_json()["response"]
+    assert body["choices"]["value"] == "base"
+    assert {p["rot_idx"] for p in body["spectrum"]["data"]["points"]} == {0, 1}
