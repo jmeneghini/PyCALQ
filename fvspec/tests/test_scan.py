@@ -169,7 +169,7 @@ def test_scan_end_to_end_and_choice_reload(rotated, capsys):
     # Tampering with the pinned estimate is detected on reload.
     path = root / "choices" / "review.toml"
     path.write_text(path.read_text().replace(repr(good["parameters"]["E"]["value"]), "0.123"))
-    with pytest.raises(Exception, match="no longer matches"):
+    with pytest.raises(Exception, match="estimate of E differs"):
         Project(root).choices("review")
 
 

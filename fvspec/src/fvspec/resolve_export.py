@@ -62,6 +62,10 @@ class ResolvedExport:
 def resolve_export(project, choices_selector: str) -> ResolvedExport:
     loaded = project.choices(choices_selector)
     path, doc = loaded["path"], loaded["file"]
+    if loaded["review_required"]:
+        raise ResolutionError(
+            f"{project.paths.relative(path)} predates the current review policy and needs a new "
+            f"review before export: {loaded['review_required']}")
     chosen = [c for c in doc.choices if c.status != "unset"]
     if not chosen:
         raise ResolutionError(f"{project.paths.relative(path)} selects no fit")

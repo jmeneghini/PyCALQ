@@ -484,6 +484,8 @@ class ChoicesFile(_Named):
     schema_version: Literal[1]
     kind: Literal["fvspec.choices"]
     created: str
+    policy: Literal["fvspec.choice-policy/2"] | None = None
+    """Review policy the file was written under; absent in files that predate it."""
     choices: list[FitChoice] = Field(min_length=1)
 
     @model_validator(mode="after")

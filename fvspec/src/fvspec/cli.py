@@ -210,7 +210,8 @@ def cmd_export(args) -> int:
 
 def cmd_choice_show(args) -> int:
     loaded = _project(args).choices(args.name)
-    out = {"path": str(loaded["path"]),
+    out = {"path": str(loaded["path"]), "policy": loaded["file"].policy,
+           "review_required": loaded["review_required"],
            "resolved": {k: (None if v is None else v.to_dict())
                         for k, v in loaded["resolved"].items()}}
     _emit(out, args.json)
