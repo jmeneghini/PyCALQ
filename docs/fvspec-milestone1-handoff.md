@@ -564,33 +564,66 @@ from the published fit-parameters and fit-records files. On the combined tree
 `n_fits`, `n_failed`, the failure map (`{5}`) and per-replica success agree;
 the library's own direct/file/both cases in `test_fitting_driver.py` pass too.
 
-## Plan step 5: stability diagnostics (in progress, 2026-12-16)
+## Plan step 5: stability diagnostics (2026-12-16)
 
-Branch `claude/fvspec-step5-stability-576c3a`; runs from the detached checkout
-`~/code/lqcd/worktrees/fvspec-step5-run` (`382ace9`), `SS_SRC` combined tree `6a238c2`,
-project `P` with fresh `s5-*` labels (new files only; `choices/full.toml` digest
-recorded before any run in `gates/s5-choices-full.sha256`).
+**Gate passed: 3903 checks, 0 failed** (`gates/stability-s5.json`, job 1934745); the
+`--perturb` negative control (ROT 0 at td 9 shifted by 1e-6 relative) fails on exactly
+that check (`gates/stability-s5-negative-control.json`).
 
-Added: `fvspec.stability` (matching, subspaces, paired differences, review flags),
-the `compare` stage (`plan configs/compare/NAME.toml --through compare`) and
-`fvspec stability RUN`; pilot specs, `two-exp-unscreened` preset,
-`scripts/stability.sbatch` (phases rotate-a/rotate-b/match/fits/compare),
-`scripts/make_stability_fit_specs.py`, `scripts/check_stability_gate.py`.
-Fixture suite: green job 1934398, 41 + 45 passed (failing-first: 1934380).
+Branch `claude/fvspec-step5-stability-576c3a` (local only). Jobs ran from the detached
+checkout `~/code/lqcd/worktrees/fvspec-step5-run`, clean at each job's commit;
+`SS_SRC` = combined tree `6a238c2`; project `P` with fresh `s5-*` labels (new files
+only). `choices/full.toml` is unchanged: `sha256:09630986…` before the first job
+(`gates/s5-choices-full.sha256`) and after the last; no new choices file.
 
-| Job (green, 1 CPU, 8G) | Result |
-|---|---|
-| 1934410 rotate-a | `s5-td8-tn4`, `s5-td9-tn4`, `s5-td10-tn5` published, validated; 6:31, MaxRSS 527 MB |
-| 1934411 rotate-b | `s5-td10-tn4` published; `s5-td12-tn6` and `s5-td12-tn4` fail on the unchanged alarm with eigenvalues −0.0421638 and −0.0401661 (archive values); 5:52 |
-| 1934429 match | `s5-matching` published: ranks 14/14/13/13, ROT 13 missing at both td10, td9 ROT 3 overlap 0.9606 not ambiguous, td10 ROT 3→5 at 0.3454 ambiguous |
-| 1934434 fits | submitted: candidate refits on matched levels + `s5-tmax-ext` |
+Added: `fvspec.stability` (matching, subspaces, paired differences, review flags,
+bound sides), the `compare` stage (`plan configs/compare/NAME.toml --through compare`)
+and `fvspec stability RUN` (text or `--json` review); pilot specs, `two-exp-unscreened`
+preset, `scripts/stability.sbatch` (phases rotate-a, rotate-b, match, fits, compare,
+gate), `scripts/make_stability_fit_specs.py`, `scripts/check_stability_gate.py`.
+Fixture suite: green job 1934398, 41 + 45 passed (failing first: 1934380).
 
-**Remaining:** check 1934434; commit the generated `specs/a12m375-retained20-fits-*.toml`
-back into the pilot; run `stability.sbatch compare` (s5-stability, gate
-`gates/stability-s5.json`, `--perturb` negative control must exit 1); record the gate
-report here. Plan-vs-archive flags to report (not resolved): ROT 3 ambiguous only at
-td10; archive stores squared cosines, not angles; two td12 alarm failures; ROT 4's
-68/71 comes from `scan.json`; README ROT 12 td9 error typo. Also: fvspec's pivot ID
-differs from the archive's `cc17770d…` (different identity scheme; Gate 2 is the
-equivalence evidence), and (8,4,4) refits of reused baseline rows are judged only by
-the archived reuse rule, other differences reported.
+| Job (green, 1 CPU, 8G) | Code | Result |
+|---|---|---|
+| 1934410 rotate-a, 6:31, 527 MB | `c124015` | `s5-td8-tn4` `rotate-20261216T193935Z-c81969b3-b8a4e3`, `s5-td9-tn4` `…194154Z-9fe230a7-81543d`, `s5-td10-tn5` `…194413Z-a874c9cb-08e3ce`, published and validated |
+| 1934411 rotate-b, 5:52, 529 MB | `c124015` | `s5-td10-tn4` `…193935Z-f1311d41-a4aed9` published; `s5-td12-tn6` `…194152Z-514698da-a0a627` and `s5-td12-tn4` `…194337Z-362a58f7-078b19` fail (attempt-001 `failed`) on the unchanged alarm: eigenvalues −0.0421638, −0.0401661 |
+| 1934429 match, 0:29 | `382ace9` | `s5-matching` `compare-20261216T194601Z-0ad30440-156a7b` |
+| 1934434 fits, 3:50, 242 MB | `382ace9` | `s5-fits-td8-tn4` `scan-…194738Z-b1b7e584-9df96a`, `-td9-tn4` `…194817Z-3fd74b49-c16532`, `-td10-tn5` `…194854Z-16448c9f-c696f5`, `-td10-tn4` `…194927Z-4909adcb-392c4a`, `s5-tmax-ext` `…195000Z-443de9ac-7cdfc1` |
+| 1934742 compare, 0:58, 255 MB | `3c7af76` | `s5-stability` `compare-20261216T221733Z-e03fd489-375860` published, validated; gate **failed 10/3903** (kept as `gates/stability-s5-1934742.json`), exit 1 |
+| 1934745 gate, 0:06 | `e335f31` | gate passed 3903/3903; negative control exits 1 |
+
+The 10 failures in 1934742 were one gate bug, not a numerical difference: for each
+chosen fit compared with itself in the endpoint table the archive's z is undefined
+(paired error exactly 0); `endpoint_results.csv`, and so the oracle, store it as an empty
+string and fvspec as null. `e335f31` reads an empty cell as null; nothing else changed.
+
+**Measured agreement** (max differences per case): pivots (9,4,4), (10,5,5), (10,5,4):
+ranks, matches, ambiguity, missing counterparts exact; overlaps and subspace cos² within
+1e-15; refits on matched levels and paired differences within 3e-15 relative.
+Start-time scan (336 rows, 57 paired start differences) and all 58 endpoint rows within
+2.2e-16. ROT 4 at [6,14]: gap bound count 68/71, all 68 at the **upper** bound (new
+evidence; the archive stored counts only), central gap 2.9999999999999996, not
+identifiable. Alarms, cut-unchanged, ROT 5–8 unset, qualifications equal to the archived
+statuses, plan quotes within half a unit of the last quoted digit: all pass.
+
+**(8,4,4) refits of reused baseline rows (reported, not toleranced).** The archive never
+refitted (8,4,4); its rows are `scan.json` rows, 7 of which were reused early fits. Fresh
+five-seed refits pass the archived reuse rule (|ΔE| < 0.005, |Δχ²| < 0.01) with
+|ΔE| ≤ 2.5e-8. ROT 4, 10 and 13 are bitwise equal. ROT 0, 1, 2 and 9 differ: E by
+≤ 2.5e-8 (rel ≤ 2.5e-8), χ² by ≤ 1.1e-11, Q by ≤ 1.5e-12, E error by up to rel 2.6e-5
+(ROT 0: 0.0057096721 vs 0.0057098216), and paired deltas against the baseline are
+≤ 2.5e-8 with paired errors ≤ 1.6e-6 instead of 0. These are listed under `reported` in
+the gate report.
+
+**Plan-vs-archive discrepancies (reported, not resolved).** ROT 3 is flagged ambiguous
+only at td10 (overlap 0.345); at td9 (0.961) fvspec flags the paired shift
+(z = −2.28) without ambiguity, as the archive does. The archive stores squared cosines
+of principal angles, not angles; fvspec does the same. There are two td12 alarm failures
+(tN=6 and the tN=4 control). ROT 4's 68/71 comes from `scan.json`, not
+`endpoint_results.csv`. The archive README writes ROT 12 at td9 as "1.1471(5256)"; the
+stored error is 0.05256. fvspec identifies the baseline pivot as `45e7d8a2…`, not the
+archive's `cc17770d…` (a different identity scheme; Gate 2 is the equivalence evidence).
+
+**Not reproduced.** The archive's conditional symmetric2 refits in the tmax extension
+(finite-T display) are not part of `s5-tmax-ext`; only forward2 rows are gated, which
+is every row in `endpoint_results.csv`.
