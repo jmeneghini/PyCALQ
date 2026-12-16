@@ -246,6 +246,14 @@ def compare_inputs(ei, oracle: dict, index_inputs: dict) -> dict:
     return out
 
 
+def cov_diff(a: np.ndarray, b: np.ndarray) -> dict:
+    """Bitwise equality and max |diff|; a shape mismatch is reported, not raised."""
+    if a.shape != b.shape:
+        return {"bitwise": False, "max_abs_diff": None,
+                "shape_mismatch": [list(a.shape), list(b.shape)]}
+    return {"bitwise": bool(np.array_equal(a, b)), "max_abs_diff": float(np.abs(a - b).max())}
+
+
 def residual(collection, blocks):
     by_sector = collection.interacting_spectra.group_by_sector()
     obs = []
@@ -331,7 +339,10 @@ def cmd_compare(args) -> int:
             direct_c = select_fit_data(raw, resolved.levels, ens)
             # (c) frozen disposable run, reopened
             frozen_c = frozen.fit_data(ens)
-            views = {"live_project_source": as_slots(live_c),
+            # (d) the candidate file as written, before kbfit's level selection
+            #     (an extra level would otherwise hide behind select_fit_data)
+            views = {"candidate_file_unfiltered": as_slots(raw),
+                     "live_project_source": as_slots(live_c),
                      "select_fit_data_direct": as_slots(direct_c),
                      "frozen_scratch_run": as_slots(frozen_c)}
             cmp = {name: compare_view(v, oracle, L=L, expected_sampling=expected_sampling)
@@ -355,19 +366,17 @@ def cmd_compare(args) -> int:
                 cov = np.atleast_2d(np.cov(rep, ddof=1)) * scale
                 cov_ss = SamplingStats(obs).cov_matrix
                 orders[name] = keys == order_expected
-                covs[name] = {"np_cov_bitwise": bool(np.array_equal(cov, cov_expected)),
-                              "np_cov_max_abs_diff": float(np.abs(cov - cov_expected).max()),
-                              "SamplingStats_bitwise": bool(np.array_equal(cov_ss, cov_expected)),
-                              "SamplingStats_max_abs_diff": float(
-                                  np.abs(cov_ss - cov_expected).max())}
+                c1, c2 = cov_diff(cov, cov_expected), cov_diff(cov_ss, cov_expected)
+                covs[name] = {"np_cov_bitwise": c1["bitwise"],
+                              "np_cov_max_abs_diff": c1["max_abs_diff"],
+                              "SamplingStats_bitwise": c2["bitwise"],
+                              "SamplingStats_max_abs_diff": c2["max_abs_diff"]}
             ens_cov = manifest["ensembles"][ens]["covariance_order"]
             orders["fvspec_manifest_covariance_order"] = [tuple(k) for k in ens_cov] == \
                 order_expected
             with h5py.File(candidate / "ecm-covariance.h5", "r") as ch:
                 fv = ch[ens]["ecm_covariance"][()]
-            covs["fvspec_exported_covariance"] = {
-                "bitwise": bool(np.array_equal(fv, cov_expected)),
-                "max_abs_diff": float(np.abs(fv - cov_expected).max())}
+            covs["fvspec_exported_covariance"] = cov_diff(fv, cov_expected)
             # replica-order evidence: digests recorded by fvspec vs the frozen arrays
             digests = {}
             for entry in manifest["ensembles"][ens]["arrays"]:
