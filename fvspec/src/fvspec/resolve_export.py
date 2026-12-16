@@ -69,6 +69,10 @@ def resolve_export(project, choices_selector: str) -> ResolvedExport:
     chosen = [c for c in doc.choices if c.status != "unset"]
     if not chosen:
         raise ResolutionError(f"{project.paths.relative(path)} selects no fit")
+    other = {c.observable: c.estimate.parameter for c in chosen if c.estimate.parameter != "E"}
+    if other:
+        raise ResolutionError(f"{project.paths.relative(path)}: a spectrum exports only E (the "
+                              f"leading energy); these choices estimate {other}")
     rotations = {(c.rotation_run, c.rotation_artifact_sha256, c.pivot_id) for c in doc.choices}
     if len(rotations) != 1:
         raise ResolutionError(f"choices span several rotations {sorted(rotations)}; an export "

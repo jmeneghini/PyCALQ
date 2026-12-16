@@ -36,6 +36,16 @@ def _verify_inputs(manifest: dict[str, Any]) -> None:
                                      f"{digest} differs from frozen {entry['sha256']}")
 
 
+def _require_energy(science: dict[str, Any]) -> None:
+    """Replay defense: every exported entry is the leading energy E, never A, B, gap or E1."""
+    other = [(e["rot_idx"], e["estimate"]["parameter"]) for e in science["entries"]
+             if e["estimate"]["parameter"] != "E"]
+    if other:
+        listed = ", ".join(f"rot {rot}: {param}" for rot, param in other)
+        raise InputIdentityError(f"export entries are not energies ({listed}); the spectrum "
+                                 f"holds only E")
+
+
 def _review_html(run: RunHandle, science: dict[str, Any]) -> str:
     chosen = {(e["scan_run"], e["fit_id"]): e for e in science["entries"]}
     unselected = {e["rot_idx"]: e for e in science["unselected"]}
@@ -114,6 +124,7 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
 
     manifest = run.manifest
     science = run.resolved()["science"]
+    _require_energy(science)
     _verify_inputs(manifest)
     rotation = next(i for i in manifest["inputs"] if i["role"] == "rotation")
     params = {i["run_id"]: Path(i["locator"]) for i in manifest["inputs"]
@@ -128,7 +139,7 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
     samplings, arrays = [], {}
     for e in science["entries"]:
         with h5py.File(params[e["scan_run"]], "r") as handle:
-            data = handle[e["fit_id"]]["Values"][values_key(e["estimate"]["parameter"])][:]
+            data = handle[e["fit_id"]]["Values"][values_key("E")][:]
         arrays[e["rot_idx"]] = data
         checks.exact(f"rot{e['rot_idx']}:value_vs_choice", data[0], e["estimate"]["value"])
         checks.exact(f"rot{e['rot_idx']}:error_vs_choice", jackknife_error(data),
