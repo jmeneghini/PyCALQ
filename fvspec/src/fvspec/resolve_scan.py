@@ -13,10 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from .errors import InputIdentityError, ResolutionError, RunStateError
-from .identity import digest_value, file_digest
+from .identity import code_identity, code_summary, compare_code, digest_value, file_digest
 from .specs import AnalysisSpec, FitPreset
 
 SCIENCE_SCHEMA = "fvspec.scan/1"
+REUSE_PINS = ("run_id", "sha256", "artifacts", "config_sha256", "preset_sha256", "fit_settings",
+              "implementation", "implementation_differences", "implementation_exception")
+"""What a scan freezes about each reuse source (verified again before execution)."""
 
 
 @dataclass
@@ -151,8 +154,12 @@ def resolve_scan(project, spec_selector: str, rotation_selector: str) -> Resolve
                                       f"not in the rotated artifact")
         observables.append({"level": level, "key": operators[level], "component": "real",
                             "kind": "diagonal", "fits": fits})
-    reuse_inputs = [_reuse_input(project, sel, entry["sha256"])
-                    for sel in (spec.scan.reuse.runs if spec.scan.reuse else [])]
+    reuse_inputs = []
+    if spec.scan.reuse:
+        current = code_summary(code_identity())
+        reuse_inputs = [_reuse_input(project, sel, entry["sha256"], current,
+                                     spec.scan.reuse.accept_implementation.get(sel))
+                        for sel in spec.scan.reuse.runs]
 
     preset_record = _preset_record(preset, spec.fit.models)
     science = {
@@ -172,7 +179,7 @@ def resolve_scan(project, spec_selector: str, rotation_selector: str) -> Resolve
             "rule": {"delta_chi2": spec.scan.reuse.delta_chi2,
                      "delta_E": spec.scan.reuse.delta_E,
                      "compare": "this run's best central trial vs the source fit's central"},
-            "runs": [{k: r[k] for k in ("run_id", "sha256", "artifacts")} for r in reuse_inputs]},
+            "runs": [{k: r[k] for k in REUSE_PINS if k in r} for r in reuse_inputs]},
     }
     identity = {"run_id": rotation.run_id, "artifact": "rotated-samplings",
                 "sha256": entry["sha256"], "pivot_id": entry["pivot_id"]}
@@ -217,13 +224,21 @@ def _fits_for(spec: AnalysisSpec, level: int) -> list[dict[str, Any]]:
     return rows
 
 
-def _reuse_input(project, selector: str, rotation_sha256: str) -> dict[str, Any]:
+def _reuse_input(project, selector: str, rotation_sha256: str, current_code: dict[str, Any],
+                 exception: str | None) -> dict[str, Any]:
+    from .stages.scan import reuse_fingerprint
+
     run = project.run(selector)
     if not run.is_frozen or run.stage != "scan" or not run.is_published:
         raise RunStateError(f"reuse source {selector!r} is not a published scan run")
     if not run.results["validation"]["passed"]:
         raise RunStateError(f"reuse source {run.run_id} did not pass validation")
-    rotation = run.resolved()["science"]["rotation"]
+    config_sha256 = file_digest(run.paths.resolved)
+    if config_sha256 != run.manifest["config"]["sha256"]:
+        raise InputIdentityError(f"reuse source {run.run_id}: resolved.toml digest "
+                                 f"{config_sha256} differs from its manifest")
+    science = run.resolved()["science"]
+    rotation = science["rotation"]
     if rotation["sha256"] != rotation_sha256:
         raise ResolutionError(f"reuse source {run.run_id} fitted rotation artifact "
                               f"{rotation['sha256']}, not {rotation_sha256}")
@@ -236,11 +251,30 @@ def _reuse_input(project, selector: str, rotation_sha256: str) -> dict[str, Any]
             raise InputIdentityError(f"reuse source {run.run_id} {kind} digest {digest} differs "
                                      f"from published {a['sha256']}")
         artifacts[kind] = {"path": str(path), "sha256": digest}
+    source_code = run.manifest["code"]
+    differences, _ = compare_code(source_code, current_code)
+    if differences and not exception:
+        raise ResolutionError(
+            f"reuse source {run.run_id} was fitted by a different implementation "
+            f"({', '.join(differences)}); reuse it only with an explicit, recorded exception: "
+            f"[scan.reuse] accept_implementation = {{ \"{selector}\" = \"reason\" }}")
+    preset = science["preset"]
     index = artifacts["scan-index"]
     identity = {"run_id": run.run_id, "artifacts": {k: v["sha256"] for k, v in artifacts.items()}}
-    return {"role": "reuse", "name": run.label or run.run_id, "run_id": run.run_id,
-            "artifact": "scan-index", "locator": index["path"], "group": None,
-            "sha256": index["sha256"],
-            "identity_digest": digest_value({"schema": "fvspec.reuse-identity/1", **identity}),
-            "verification": "artifact-digests-computed-at-plan", "data": "scan",
-            "artifacts": artifacts}
+    out = {"role": "reuse", "name": run.label or run.run_id, "run_id": run.run_id,
+           "artifact": "scan-index", "locator": index["path"], "group": None,
+           "sha256": index["sha256"],
+           "identity_digest": digest_value({"schema": "fvspec.reuse-identity/1", **identity}),
+           "verification": "artifact-digests-computed-at-plan", "data": "scan",
+           "artifacts": artifacts,
+           "config_sha256": config_sha256,
+           "preset_sha256": digest_value(preset),
+           "fit_settings": {m: reuse_fingerprint(preset, m) for m in preset["models"]},
+           "implementation": {label: {k: source_code[label][k]
+                                      for k in ("commit", "dirty", "diff_sha256")
+                                      if k in source_code[label]}
+                              for label in ("fvspec", "slat")},
+           "implementation_differences": differences}
+    if differences:
+        out["implementation_exception"] = exception
+    return out

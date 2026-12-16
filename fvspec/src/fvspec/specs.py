@@ -352,6 +352,20 @@ class ScanReuse(StrictModel):
     runs: list[str] = Field(min_length=1)
     delta_chi2: float = Field(gt=0)
     delta_E: float = Field(gt=0)
+    accept_implementation: dict[str, str] = Field(default_factory=dict)
+    """Source run (as listed in ``runs``) → reason to reuse it although it was fitted
+    by a different fvspec/slat implementation or package set (an explicit,
+    recorded exception for supported historical inputs)."""
+
+    @model_validator(mode="after")
+    def _exceptions(self):
+        unknown = sorted(set(self.accept_implementation) - set(self.runs))
+        if unknown:
+            raise ValueError(f"accept_implementation names {unknown}, which are not in runs")
+        blank = sorted(k for k, v in self.accept_implementation.items() if not v.strip())
+        if blank:
+            raise ValueError(f"accept_implementation needs a reason for {blank}")
+        return self
 
 
 class ScanSpec(StrictModel):

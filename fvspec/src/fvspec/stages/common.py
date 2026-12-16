@@ -225,9 +225,27 @@ def verify_frozen(run: RunHandle) -> dict[str, Any]:
                   a_path.is_file() and file_digest(a_path) == artifact["sha256"])
         if entry.get("run_id"):
             _check_dependency(run, key, entry, check)
+        if entry["role"] == "reuse":
+            _check_reuse_pins(run, key, entry, check)
     failed = [name for name, item in checks.items() if not item["passed"]]
     return {"scope": "frozen config, input records, input files and upstream runs before compute",
             "checked": _now(), "passed": not failed, "failed": failed, "checks": checks}
+
+
+def _check_reuse_pins(run: RunHandle, key: str, entry: dict[str, Any], check) -> None:
+    """A reuse source's frozen config and preset must be the ones planned against."""
+    if "config_sha256" not in entry:
+        check(f"reuse_pins:{key}", False, status="not pinned (historical plan): re-plan the scan")
+        return
+    try:
+        source = run.project.run(entry["run_id"])
+        config = file_digest(source.paths.resolved)
+        preset = digest_value(source.resolved()["science"]["preset"])
+    except (FvspecError, OSError) as exc:
+        check(f"reuse_config:{key}", False, error=str(exc))
+        return
+    check(f"reuse_config:{key}", config == entry["config_sha256"], run_id=entry["run_id"])
+    check(f"reuse_preset:{key}", preset == entry["preset_sha256"], run_id=entry["run_id"])
 
 
 def _check_dependency(run: RunHandle, key: str, entry: dict[str, Any], check) -> None:

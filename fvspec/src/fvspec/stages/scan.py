@@ -173,14 +173,20 @@ class ReuseSources:
                 if digest != a["sha256"]:
                     raise InputIdentityError(f"reuse source {entry['run_id']} {kind} digest "
                                              f"{digest} differs from frozen {a['sha256']}")
+            # The source preset was verified against the frozen pins before compute
+            # (stages.common.verify_frozen); its fingerprints must be the frozen ones.
             source = run.project.run(entry["run_id"])
             preset = source.resolved()["science"]["preset"]
+            settings = {m: reuse_fingerprint(preset, m) for m in preset["models"]}
+            if settings != entry["fit_settings"]:
+                raise InputIdentityError(f"reuse source {entry['run_id']}: fit settings differ "
+                                         f"from the frozen {entry['fit_settings']}")
             index = json.loads(Path(entry["artifacts"]["scan-index"]["path"]).read_text())
             for row in index["rows"]:
                 if row["status"] != "complete" or "hdf5" not in row:
                     continue
                 key = (row["observable"], row["tmin"], row["tmax"], row["model"],
-                       reuse_fingerprint(preset, row["model"]))
+                       settings[row["model"]])
                 self.rows.setdefault(key, []).append((entry, row))
 
     def find(self, row: dict[str, Any], preset: dict[str, Any],
