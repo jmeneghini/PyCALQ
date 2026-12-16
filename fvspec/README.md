@@ -17,6 +17,7 @@ fvspec run (RUN | --plan plans/L.json) [--profile NAME]
 fvspec validate RUN                     # re-check a published run from its files
 fvspec show RUN                         # identities and attempts
 fvspec runs
+fvspec kbfit-input REQUEST.toml --out DIR   # kbfit input from typed SS spectra (no project)
 ```
 
 `RUN` is a run ID, a unique prefix, or a unique label. Add `--json` for
@@ -102,6 +103,30 @@ project = Project.discover()
 rotate.execute(run)
 rotated = project.run("r1").open_rotated()      # digest-verified
 ```
+
+## kbfit input (separate from the spectroscopy export)
+
+`fvspec kbfit-input REQUEST.toml --out DIR` (`fvspec.kbfit_input`) turns
+converted SS energy files plus explicit level assignments into kbfit sampling
+files. It needs no fvspec project and shares nothing with the MDWF
+rotate/scan/export recipe. The request pins each source by SHA-256 and names
+the sampling (method, count, seed), the interacting unit and energy types, the
+one absolute `psq = 0` reference, the relative and absolute support spectra,
+and `[[levels]]` blocks `(ensemble, psq, irrep, levels)` with optional expected
+NI assignments and ROT ids (recorded, never keys).
+
+Each ensemble is checked in order, and each check is stored separately:
+`loading` (pinned digest, ensemble identity), `level_selection` (exactly one
+observable per requested key, energy type and unit; required support; no empty
+selection), `normalization` (exactly one absolute `psq = 0` reference;
+`PSQ0_<ref>_ref = 1`; relative × reference = absolute replica by replica),
+`sample_alignment` (one sampling, the requested one, across ensembles;
+`ecm = sqrt(elab^2 - P^2)` and `delab = elab - sum_NI E_free` replica by
+replica; bitwise readback) and `covariance` (selected `ecm`, kbfit's residual
+order, finite, symmetric, positive definite). If any fails, `DIR` holds only
+`outcome.json` and the command exits 1. Otherwise `DIR` holds one `<name>.h5`
+(group `data`) per ensemble, `ecm-covariance.h5` and `kbfit-input.json` (written
+last). `scripts/phirho_kbfit_candidate.py` is the φ–ρ consumer regression.
 
 ## Tests
 
