@@ -529,7 +529,7 @@ flags` and `ambiguity`); `gates/primary-s2.json` passed (max relative difference
 with nothing to review, and the ambiguous fit was refused without
 acknowledgement; `s2-spectrum` exported; `gates/kbfit-load-s2.json` passed.
 
-**Compatibility decisions to confirm.**
+**Compatibility decisions (accepted by the user on 2026-12-16, "Accept all four", relayed by the planning session).**
 
 - Published scans planned with reuse before `ce934c5` (`full-primary`,
   `digest-a-primary`) carry no reuse pins; re-executing such a plan is refused
