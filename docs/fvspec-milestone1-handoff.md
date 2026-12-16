@@ -502,7 +502,7 @@ then one commit per behavior:
 | `d49589b` | Verify before execution: config bytes, spec hash, `inputs.json` vs manifest (new manifests pin it as `inputs_record`), input digest/group/sample order, reuse artifacts, upstream runs. Mismatch → `verification-failed`, no compute. | 1934228, 43 passed |
 | `f45fa7a` | Record what ran: full code identity and environment per attempt; fvspec/slat commit, dirty diff, Python and key packages must match the plan unless `--accept-code-change REASON`; paths/branches informational. | 1934236, 34 passed |
 | `ce934c5` | Pin reuse inputs: source config, preset, per-model fingerprints and implementation frozen and rechecked; different implementation needs `[scan.reuse].accept_implementation`; strict Δχ²/ΔE bounds tested. | 1934243, 41 passed |
-| `9ae…`→`(scan)` | Preserve both searches: reused rows keep the source search; this run's trials, rule, decision and flags sit in `reuse_check`; review uses the union (`ambiguity`). | 1934251, 17 passed |
+| `ae94bed` | Preserve both searches: reused rows keep the source search; this run's trials, rule, decision and flags sit in `reuse_check`; review uses the union (`ambiguity`). | 1934251, 17 passed |
 | `91130e1` | One choice policy (`validate_choice`) for writing and resolving; files written now carry `policy = "fvspec.choice-policy/2"`; older files resolve under their original rules and report `review_required`, which blocks export. | 1934255, 28 passed |
 | `27cf2a3` | Export only E (plan-time refusal; replay check; E1 not choosable). | 1934260, 20 passed |
 | `b6dcc48` | Recoverable publication: rich claims, `fvspec publication RUN`, release only by the owner with `--writer-stopped EVIDENCE`; never by age. README documents recovery. | 1934261, 17 passed |
