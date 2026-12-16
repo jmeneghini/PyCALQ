@@ -1,0 +1,113 @@
+# Plan step 5: baseline (choices/full.toml) windows refitted on the levels matched in comparison
+# compare-20261216T194601Z-0ad30440-156a7b (s5-matching); written by scripts/make_stability_fit_specs.py.
+# Matched candidate level <- baseline level: 1<-0, 0<-1, 2<-2, 5<-3, 6<-4, 12<-9, 8<-10, 11<-11, 9<-12
+schema_version = 1
+name = "a12m375-retained20-fits-td10-tn4"
+
+[ensemble]
+id = "a12m375"
+L = 16
+T = 48
+num_bins = 71
+
+[channel]
+isospin = "isotriplet"
+strangeness = 0
+momentum_squared = 0
+irrep = "T1up"
+
+[input]
+ref = "a12m375-averaged"
+group = "averaged"
+
+[sampling]
+method = "jackknife"
+block_size = 1
+include_full_sample = true
+order = "preserve-input"
+reference = "a12m375-jackknife-reference"
+
+[transforms]
+fold = false
+subtract_vev = false
+
+[basis]
+ref = "retained20"
+
+[rotation]
+kind = "single-pivot"
+arithmetic = "complex"
+td = 10
+t0 = 5
+tN = 4
+min_inv_condition = 0.006666666666666667
+negative_eigenvalue_alarm = -0.03333333333333333
+replica_policy = "fixed-full-sample"
+rotated_name = "MDWF_GEVP"
+times = "all"
+write_rotated_bins = false
+upper_triangle_only = true
+
+[fit]
+preset = "two-exp-unscreened"
+models = ["forward2"]
+
+[scan]
+levels = [0]
+windows = [[5, 14]]
+
+[[scan.blocks]]
+purpose = "pivot-stability"
+levels = [1]
+tmin = [5]
+tmax = [14]
+models = ["forward2"]
+
+[[scan.blocks]]
+purpose = "pivot-stability"
+levels = [2]
+tmin = [4]
+tmax = [14]
+models = ["forward2"]
+
+[[scan.blocks]]
+purpose = "pivot-stability"
+levels = [5]
+tmin = [4]
+tmax = [12]
+models = ["forward2"]
+
+[[scan.blocks]]
+purpose = "pivot-stability"
+levels = [6]
+tmin = [4]
+tmax = [14]
+models = ["forward2"]
+
+[[scan.blocks]]
+purpose = "pivot-stability"
+levels = [8]
+tmin = [4]
+tmax = [14]
+models = ["forward2"]
+
+[[scan.blocks]]
+purpose = "pivot-stability"
+levels = [9]
+tmin = [4]
+tmax = [12]
+models = ["forward2"]
+
+[[scan.blocks]]
+purpose = "pivot-stability"
+levels = [11]
+tmin = [5]
+tmax = [12]
+models = ["forward2"]
+
+[[scan.blocks]]
+purpose = "pivot-stability"
+levels = [12]
+tmin = [4]
+tmax = [14]
+models = ["forward2"]
