@@ -2,8 +2,9 @@
 
 Temporary files come from :func:`tempfile.mkstemp` in the destination
 directory, so concurrent writers never share a temporary name (kbfit recorded a
-real Slurm race on a fixed ``<name>.tmp``). :func:`atomic_write` replaces;
-:func:`publish_new` links and so refuses to replace an existing file.
+real Slurm race on a fixed ``<name>.tmp``). :func:`atomic_write` replaces, via
+the shared :func:`slat.files.atomic_replace`; :func:`publish_new` links and so
+refuses to replace an existing file, and stays here because only fvspec needs it.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import os
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from slat.files import atomic_replace
 
 
 def _temporary(path: Path, data: bytes) -> Path:
@@ -29,13 +32,12 @@ def _temporary(path: Path, data: bytes) -> Path:
 
 
 def atomic_write(path: str | Path, data: str | bytes) -> None:
-    """Replace ``path`` atomically with ``data``."""
-    path = Path(path)
-    tmp = _temporary(path, data.encode() if isinstance(data, str) else data)
-    try:
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    """Replace ``path`` atomically with ``data`` (UTF-8 for ``str``, fsynced).
+
+    The parent must exist. On failure the destination is unchanged and the
+    private ``.<name>.<random>.tmp`` file is removed.
+    """
+    atomic_replace(path, data, fsync=True)
 
 
 def publish_new(path: str | Path, data: str | bytes) -> None:

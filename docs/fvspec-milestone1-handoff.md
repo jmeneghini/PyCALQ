@@ -563,3 +563,66 @@ in-memory `FitResult` at write time and reloads it with `FitResult.from_hdf5`
 from the published fit-parameters and fit-records files. On the combined tree
 `n_fits`, `n_failed`, the failure map (`{5}`) and per-replica success agree;
 the library's own direct/file/both cases in `test_fitting_driver.py` pass too.
+
+## §16 step 3: fvspec uses the shared atomic writer (2026-12-16)
+
+slat `9754e49` (`slat.files.atomic_replace`, worktree
+`sigmondsamplings/.claude/worktrees/slat-atomic-replace-0e9389`, clean, on combined
+`6a238c2`) is `SS_SRC` for every job below. kbfit is not touched here; its side was
+switched on the Mac.
+
+- `bfbb3ca` `publish.atomic_write(path, data)` is now `atomic_replace(path, data,
+  fsync=True)`: same `.<name>.<rand>.tmp` temp in the destination directory, UTF-8
+  `str`, fsync before rename, no parent creation, temp removed on any
+  `BaseException`. `publish_new`, `_temporary`, `claim_file`, `claim_dir`, schemas and
+  retry policy are unchanged and stay in fvspec. New tests: the wrapper's temp name,
+  fsync order and encoding; failure before replace (rename error, interrupt in fsync,
+  unencodable `str`, missing parent) leaves the target and no temp file;
+  `publish_new` failures leave no temp file.
+- `1e60a46` tests only: 4 processes replacing one 256 KiB file never give a torn read
+  and leave no temp; 6 processes racing `publish_new` publish exactly once; a rename
+  failure while copying `validation.json` at publication leaves the claim, no
+  `validation.json` and no temp, blocks retry until the claim is released, then exactly
+  one attempt publishes. `FVSPEC_ATOMIC_TEST_DIR` moves the two process races onto a
+  shared filesystem.
+
+Other writers that bypass `atomic_write` were left alone: attempt artifacts
+(`pivot_summary.json`, `replicas.json`, `scan_index.json`, `spectrum.json`,
+`scan_review.html`) and the run's source snapshot are written once into a private,
+exclusively claimed directory and digested at publication, so replacement adds
+nothing; `exports/<name>/EXPORT` goes into a directory that `link_export` has just
+created. Follow-ups, not done here: `identity.stabilize_revision` repacks HDF5 through a
+fixed `<name>.repack` temp with no cleanup on failure (single writer, private attempt
+directory; it needs a path-based temp, not `atomic_replace`); `fvspec project init`
+writes `project.toml` with `write_text` after an exists check (CLI, left for a separate
+change).
+
+| Check (green, 1–2 CPUs, ≤8G) | Job | Result |
+|---|---|---|
+| Full fvspec suite, two shards (`scripts/test.sbatch`, partition overridden) | 1934368 | 41 + 40 = 81 passed (72 before + 9 new) |
+| Process races on raid3 nfs4 (`FVSPEC_ATOMIC_TEST_DIR`) | 1934369 | 2 passed; race directories removed |
+| Historical runs in `P`, `show` + `validate`, read-only | 1934374 | 11/11 runs validate; tree fingerprint unchanged |
+| Two-node race on raid3 (`xnode.sbatch`) | 1934390 | PASS (below) |
+
+Jobs ran on the working tree whose contents are `1e60a46`; logs print the resolved
+`slat`, `slat.files` and `fvspec` paths. Scripts and logs are in
+`/latticeQCD/raid3/jmeneghini/fvspec-step3-atomic/`.
+
+**Historical runs.** All 11 runs in
+`/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/fvspec-spectroscopy/runs`
+(1 export, 2 rotate, 8 scan) resolve by ID, report the same manifest digests (the
+`manifest.toml` SHA-256 equals the `manifest_sha256` shown) and pass `fvspec validate`
+(8, 17 or 9 checks by stage). A size+mtime fingerprint of the project tree (excluding
+`logs/`) was identical before and after.
+
+**Two nodes** (`qcdcomp-0-[18,19]`, `qcdrai:/lqcdraid3` nfs4). Each node replaced one
+1 MiB file 3000 times through `atomic_write` (fsync each time) while a reader thread on
+each node checked every read; both started at a shared wall-clock time and overlapped
+12.4 s. 0 write errors, 121,755 reads, 0 torn, 0 read errors. Then both nodes raced
+`publish_new` in 40 half-second slots: 40 files, each published once with the winner's
+content (16 / 24 wins), no temp files left. The batch's summary step had an indexing bug
+and exited 1 after the race; the fixed summary (`xnode_summary.py`) was rerun on the
+job's directory and passes (`logs/fvspec-step3-xnode-1934390.summary`). Earlier
+attempts 1934373 and 1934382 were cancelled: file barriers on NFS released the nodes up
+to 30 s apart, so their writes did not overlap; their directories are kept. This is
+evidence, not proof: one client reader per node, NFS consistency not stressed further.
