@@ -179,3 +179,87 @@ def test_publication_status_cli(project, project_root, capsys):
     code, status = cli(project_root, "publication", "pub", capsys=capsys)
     assert code == 0 and status["state"] == "published"
     assert status["published_by"] == "attempt-001"
+
+
+# -- step 3: atomic_write is slat.files.atomic_replace(fsync=True) --------------------------
+
+def _leftovers(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir() if p.name.endswith(".tmp"))
+
+
+def test_atomic_write_uses_shared_helper_with_fsync_and_hidden_temp(tmp_path, monkeypatch):
+    import slat.files
+
+    from fvspec import publish
+
+    assert publish.atomic_replace is slat.files.atomic_replace
+    seen = []
+    real_replace, real_fsync = os.replace, os.fsync
+
+    def spy_replace(src, dst):
+        seen.append(("replace", Path(src).name, Path(dst).name))
+        return real_replace(src, dst)
+
+    def spy_fsync(fd):
+        seen.append(("fsync",))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    target = tmp_path / "f.json"
+    atomic_write(target, "ü\n")
+    assert target.read_bytes() == "ü\n".encode("utf-8")  # UTF-8 whatever the locale
+    assert seen[0] == ("fsync",) and seen[1][0] == "replace"  # fsynced before the rename
+    tmp_name = seen[1][1]
+    assert tmp_name.startswith(".f.json.") and tmp_name.endswith(".tmp")
+    assert seen[1][2] == "f.json" and _leftovers(tmp_path) == []
+    atomic_write(target, b"\x00raw")  # bytes verbatim, replacing
+    assert target.read_bytes() == b"\x00raw"
+
+
+@pytest.mark.parametrize("where", ["replace", "fsync-interrupt", "encode", "missing-parent"])
+def test_atomic_write_failure_before_replace_keeps_target_and_cleans_up(tmp_path, monkeypatch,
+                                                                       where):
+    target = tmp_path / "f.txt"
+    target.write_text("old\n")
+    data, expected = "new\n", OSError
+    if where == "replace":
+        def fail(src, dst):
+            assert Path(src).exists()  # the complete temp file is there until the rename
+            raise OSError("rename failed")
+        monkeypatch.setattr(os, "replace", fail)
+    elif where == "fsync-interrupt":
+        def fail(fd):
+            raise Interrupt("killed during fsync")
+        monkeypatch.setattr(os, "fsync", fail)
+        expected = Interrupt
+    elif where == "encode":
+        data, expected = "bad \udc80 surrogate", UnicodeEncodeError
+    else:
+        target = tmp_path / "missing" / "f.txt"
+        expected = FileNotFoundError
+    with pytest.raises(expected):
+        atomic_write(target, data)
+    monkeypatch.undo()
+    if where == "missing-parent":
+        assert not target.parent.exists()  # atomic_write does not create parents
+    else:
+        assert target.read_text() == "old\n"
+    assert _leftovers(tmp_path) == []
+
+
+def test_publish_new_failures_leave_no_temp(tmp_path, monkeypatch):
+    target = tmp_path / "results.toml"
+    publish_new(target, "winner\n")
+    with pytest.raises(FileExistsError):
+        publish_new(target, "loser\n")
+    assert target.read_text() == "winner\n" and _leftovers(tmp_path) == []
+
+    def fail(fd):
+        raise Interrupt("killed during fsync")
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(Interrupt):
+        publish_new(tmp_path / "other.toml", "x")
+    monkeypatch.undo()
+    assert not (tmp_path / "other.toml").exists() and _leftovers(tmp_path) == []
