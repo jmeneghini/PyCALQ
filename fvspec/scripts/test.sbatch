@@ -1,9 +1,12 @@
 #!/bin/bash
 # fvspec fixture tests on Ernest. Submit from the PyCALQ checkout:
-#   sbatch --parsable fvspec/scripts/test.sbatch [pytest args]
+#   sbatch --parsable [-p green] fvspec/scripts/test.sbatch [pytest args]
 # Without pytest args the full suite runs as two parallel shards (2 CPUs).
 # SS_SRC selects the sigmondsamplings tree that provides slat (default: the
 # slat-correlator-exports worktree).
+# Partition: the #SBATCH default below is blue. Choose another without editing
+# the script: `sbatch -p green ...` or `SBATCH_PARTITION=green sbatch ...` (both
+# override #SBATCH directives; resource limits stay as written).
 #SBATCH --job-name=fvspec-tests
 #SBATCH --partition=blue
 #SBATCH --ntasks=1

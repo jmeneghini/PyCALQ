@@ -8,6 +8,9 @@
 #   sbatch --parsable -p green scripts/stability.sbatch compare PROFILE    # s5-stability + gate
 #   sbatch --parsable -p green scripts/stability.sbatch gate PROFILE       # gate only (published s5-stability)
 # Every failure propagates (set -e; the gate exits 1 on any failed check).
+# Partition: the #SBATCH default below is green. Choose another without editing
+# the script: `sbatch -p green ...` or `SBATCH_PARTITION=green sbatch ...` (both
+# override #SBATCH directives; resource limits stay as written).
 #SBATCH --job-name=fvspec-stability
 #SBATCH --partition=green
 #SBATCH --ntasks=1
