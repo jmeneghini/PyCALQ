@@ -66,6 +66,7 @@ def test_export_copies_typed_levels_support_and_sampling(tmp_path):
     assert len(ens["arrays"]) == 12 + 6
     assert manifest["sampling"]["method"] == "bootstrap"
     assert manifest["files"][ensemble_name(12)]["group"] == "data"
+    assert manifest["code"]["fvspec"]["commit"] and "_diff" not in json.dumps(manifest["code"])
 
 
 def test_kbfit_derives_its_inputs_from_the_candidate(tmp_path):

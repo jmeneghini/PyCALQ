@@ -41,7 +41,7 @@ from pydantic import Field, ValidationError, model_validator
 from slat.toml_config import StrictModel, load_toml_file
 
 from .errors import SpecError
-from .identity import code_identity, digest_bytes, digest_value, file_digest, normalize_digest
+from .identity import code_identity, code_summary, digest_bytes, digest_value, file_digest, normalize_digest
 from .publish import claim_dir, dumps_json, publish_new
 
 REQUEST_KIND = "fvspec.kbfit-input-request"
@@ -548,7 +548,7 @@ def export_kbfit_input(request_path: str | Path, out: str | Path, *,
                           "ascending",
         },
         "sampling": req.sampling.model_dump(),
-        "code": code_identity(),
+        "code": code_summary(code_identity()),
         "files": files,
         "covariance_file": {"file": COVARIANCE_NAME, "sha256": file_digest(out / COVARIANCE_NAME)},
         "ensembles": {},
