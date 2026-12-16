@@ -296,9 +296,9 @@ Observations:
   minimizer tolerance. That comparison is now recorded under
   `informational` in the gate report, not as a pass/fail check.
 - The `fit-parameters` digest differs between `fit1` and `fit2` although
-  every compared value is equal. The HDF5 bytes are not run-reproducible
-  (the cause was not investigated; likely file metadata). Choices pin each
-  run's own digest, so this does not affect reloading.
+  every compared value is equal: a per-write random `ss_artifact_id`, fixed
+  in `e365499` (see "Reproducible HDF5 digests"). Choices pin each run's own
+  digest, so this does not affect reloading.
 
 ## Full scan, choices and export
 
@@ -444,6 +444,38 @@ compared bitwise.
 The per-run `fit-parameters` digest change did not block anything: choices
 and the export pin each run's own digest, and reused fits record their
 source digests.
+
+## Reproducible HDF5 digests (`e365499`)
+
+**Cause.** sigmondsamplings' `SigmondWriter._open_for_write` stamps a new
+`uuid4` into the file attribute `ss_artifact_id` on every write (import
+estimate refs hash it). Every reassignment leaves the previous ID in freed file
+space, so a multi-group `fit_parameters.hdf5` holds several random IDs. These
+were the only differing bytes: `cmp` of `fit1`/`fit2` early3 showed 27 bytes in
+one 36-byte UUID. The same defect affected rotate: `rotated_samplings.hdf5` and
+`rotated_bins.hdf5` differed between `retained20-r1` and `-repeat`; only
+`pivot.hdf5`, written without the attribute, matched.
+
+**Fix (fvspec only; sigmondsamplings unchanged).** `identity.stabilize_revision`
+repacks such a file (H5Ocopy of every top-level object into a fresh file,
+dropping freed space) with the revision set to a placeholder. It then writes the
+repacked file's SHA-256, shaped as a UUID, over the placeholder in place. Scan
+and rotate call it before validation and digesting. Different contents still
+give a different revision. Rewriting the attribute in place alone was not
+enough: `attrs[...] =` and `del` leave the old bytes, and earlier writes' IDs
+remain.
+
+**Evidence.** Fixture suite: job 1934151 (green), 35 passed, including
+identical scans → equal `fit-parameters`/`fit-records` digests, repeat rotate →
+equal `pivot`/`rotated-samplings`/`rotated-bins` digests, and a changed value →
+changed digest. Real data: job 1934155 (green, 1 CPU, 4G; 17:32, MaxRSS
+241 MB), two fresh full primary scans from `retained20-r1`:
+`digest-a-primary` = `scan-20261216T173527Z-4631f23c-54d4fa` and
+`digest-b-primary` = `scan-20261216T174412Z-4631f23c-c10966`. Both have
+fit-parameters `sha256:80bd0349…f51f4d` and fit-records
+`sha256:3578f7e8…6c187b`. `scan_index.json` still differs by design: it
+contains `run_id` and `created`. Runs before `e365499` keep their digests. Do
+not re-stabilize published artifacts in place.
 
 ## Next unfinished milestone
 
