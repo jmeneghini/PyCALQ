@@ -1,4 +1,4 @@
-# fvspec milestone 1 handoff: plan and rotate (plus the ROT 0 fit slice)
+# fvspec handoff: plan, rotate, fit scans, choices and export (milestones 1 and 3)
 
 Status on 2026-12-15: the **first stop point in §15 of
 [redesign.md](redesign.md) is met**. A validated, named rotate run on the
@@ -10,12 +10,19 @@ Update on 2026-12-16: the **ROT 0 `[5,14]` fit slice is done** (see
 [ROT 0 fit slice](#rot-0-fit-slice)). The "MDWF fit and review" gate passed
 48/48 checks from committed code, bitwise against the archived fit.
 
+Update on 2026-12-16 (later): the **full primary scan, choices and export are
+done** (gates 3 and 4; see [Full scan, choices and export](#full-scan-choices-and-export)).
+fvspec reproduces all 140 early-grid rows and all 408 primary rows, and every
+row of `chosen_energies.csv`. It imports the archived selection as versioned
+choices, exports an SS-native spectrum under `exports/`, and reads it back with
+slat. kbfit's own loading path reads that export.
+
 ## Source revisions
 
 | Repository | Branch | Commit | Notes |
 |---|---|---|---|
-| PyCALQ | `fvspec-pilot` (from `main` `2275a26`) | `d15bd5e` package, `039a663` pilot + handoff, `2d6012d` scan stage, then this note | not pushed |
-| sigmondsamplings | `slat-correlator-exports` (from `main` `17d919b`) | `113cb89` correlators/io/sampling, `86c148a` `slat.fitting` | worktree `~/code/lqcd/worktrees/sigmondsamplings-slat-exports`; not pushed, not merged |
+| PyCALQ | `fvspec-pilot` (from `main` `2275a26`) | `d15bd5e` package, `039a663` pilot + handoff, `2d6012d` scan stage, `a180ba9` note, `24eca34` full grid/reuse/choices/export, `beba92d` gate origin record, then this note | not pushed (Ernest has no GitHub credentials) |
+| sigmondsamplings | `slat-correlator-exports` (from `main` `17d919b`) | `113cb89` correlators/io/sampling, `86c148a` `slat.fitting`, `10ed885` `slat.energy` + `SigmondWriter`/`SigmondSampling` | worktree `~/code/lqcd/worktrees/sigmondsamplings-slat-exports`; not pushed, not merged |
 
 The shared `lqcd-ernest` environment was **not modified**. Its editable
 `sigmondsamplings` still points at the main checkout (`17d919b`, which has no
@@ -38,6 +45,9 @@ fvspec runs
 fvspec fits SCAN_RUN
 fvspec choose SCAN_RUN FIT_ID --name NAME --reviewer WHO [--status provisional] [--rationale ...]
 fvspec choice show NAME
+fvspec choose ... --acknowledge competing-minima --qualification TEXT   # ambiguous fits
+fvspec plan CHOICES --through export [--label L]
+fvspec export CHOICES --label L [--profile P]    # plan + run + validate + exports/L/
 ```
 
 `run` and `validate` dispatch on the run's stage. A run selector is an exact
@@ -290,12 +300,161 @@ Observations:
   (the cause was not investigated; likely file metadata). Choices pin each
   run's own digest, so this does not affect reloading.
 
+## Full scan, choices and export
+
+### What was added (`24eca34`, `beba92d`)
+
+- **Scan grids.**
+  - `[[scan.blocks]]` adds extra window grids (purpose, levels, tmin,
+    tmax, models) after the main grid, without repeating a window/model.
+  - `[scan.reuse]` names published scan runs plus Δχ²/ΔE thresholds.
+    Planning pins each source's index, parameters and records digests, and
+    requires the same rotation artifact.
+  - When this run's screened central fit agrees with a complete source fit
+    (same observable, window, model, bounds, normalization, covariance and
+    minimizer; only seeds may differ), the HDF5 groups are copied bitwise.
+    The row records `reused_from` (run, fit, group, digests) and `reuse_check`
+    (this run's central fit and the deltas).
+- **Presets.**
+  - `[screening]` gains `apply_to`, `min_points`, `reject_below` and
+    `reject_above`.
+  - A new `[diagnostics]` table records the archive's flags without changing
+    status: boundary flags, competing minima for named models, per-model
+    replica bound thresholds, bound counts, energy-constrained, leading
+    candidate, both-states-resolved, identifiable, and E1 = E + gap.
+- **Choices.**
+  - A fit with competing central minima or a central boundary flag is refused
+    unless `acknowledge=[...]` and a qualification are given. The
+    acknowledgement is stored and re-checked on load.
+  - `status = "unset"` records a reviewed level that was deliberately left
+    unselected.
+- **Export stage** (`resolve_export.py`, `stages/export.py`). It is planned
+  from a choices file, re-verifies every pin, and writes:
+  - `spectrum.hdf5`: SS samplings, one `EnergyObsInfo(sector_info=SectorInfo(twoI,S,psq,irrep), energy_type="elab", rot_idx=ROT)`
+    per chosen level, in the rotation's replica order;
+  - `spectrum.json`: conventions, choice status, qualification, rationale,
+    reuse origin, unselected levels, and a display order kept separate from
+    ROT identity;
+  - `scan_review.html`: every window with its status, flags and reason;
+    chosen rows highlighted.
+
+  Validation reads the HDF5 back with slat (samples bitwise, estimates and
+  errors from the stored replicas, metadata, `energy_observables()`).
+  `fvspec export` hard-links the published files into `exports/<label>/`
+  (no clobber).
+- **Tests.** fvspec job **1933348**: 32 passed. The new tests cover
+  per-model screening, blocks, bitwise reuse, ambiguity acknowledgement plus
+  an unset choice, and export through the CLI. slat job **1933346**:
+  re-export tests 9 passed, including an energy HDF5 round trip, plus the
+  132-test baseline.
+
+### MDWF runs
+
+From `/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/fvspec-spectroscopy`:
+
+```bash
+J1=$(sbatch --parsable -p green scripts/full_scan.sbatch early retained20-r1 ernest-green)
+sbatch --parsable -p green --dependency=afterok:$J1 scripts/full_scan.sbatch primary retained20-r1 ernest-green
+```
+
+| Step | Job | Run / file |
+|---|---|---|
+| early grid (140 fits, 3 seeds) | **1933349** green, 1 CPU, 8G: 4:43, MaxRSS 238 MB | `full-early` = `scan-20261216T050709Z-b2efae25-41affa` (fit-parameters `sha256:31de0686…`) |
+| primary scan (408 fits) | **1933350**: 9:42 total (scan 8:58), MaxRSS 266 MB | `full-primary` = `scan-20261216T051151Z-4631f23c-6315f9` (index `sha256:a7784de9…`, fit-parameters `sha256:97c99f76…`) |
+| choices | same job | `choices/full.toml` (10 chosen/provisional + ROT 5–8 unset), `choices/full-ambiguity.toml` |
+| export | same job | `full-spectrum` = `export-20261216T052103Z-fded2020-eeaf62`; `exports/full-spectrum/` (spectrum `sha256:663ad8e7…`) |
+| gate (rerun) | **1933366**: 12 s | `gates/primary-full-r2.json` (passed); first run `gates/primary-full.json` |
+| kbfit load | job 1933350 | `gates/kbfit-load-full.json` |
+
+Source: fvspec `24eca34` (clean) for the runs, `beba92d` (clean) for the gate
+rerun; slat `10ed885` (clean). `lqcd-ernest` was unchanged and nothing was
+pushed. The `retained20-r1` rotation was reused through its published
+artifact ID.
+
+### Gate results
+
+The tolerance is relative 1e-12 per number; sampling slots and records are
+compared bitwise.
+
+- **Early grid vs `early_two_exp/scan.json`:** 140/140 rows; 122 complete
+  and 18 screened, the same split as the archive.
+- **Primary vs `two_exp_primary/scan.json`:** 408/408 rows; 382 complete and
+  26 central-only, as archived.
+  - Of the complete rows, 276 were refit and 106 reused bitwise from
+    `full-early`. Those 106 are exactly the rows the archive reused from
+    `early_two_exp`, and their five-seed checks match the archived
+    `five_seed_check` values.
+  - Compared for every row: central χ², Q and parameters; all seed χ² and
+    energies; success, competing-minima and boundary flags; rank, dof,
+    condition number and normalization; values and errors; E1; bound counts,
+    energy-constrained, leading-candidate, both-states-resolved,
+    replica-boundary and identifiable flags; all 72 slots of every parameter;
+    and the per-replica Success/Params/χ² records.
+  - Every value, χ², Q, condition number and slat error is identical. The
+    only nonzero differences are fvspec's own jackknife-error recomputation
+    vs slat's, at most 2.2e-16 relative (one ulp, per level ≤ 2.2e-16).
+- **Origin difference, recorded rather than hidden:** 10 one-state rows
+  (ROT 0, 1, 2, 4, 5; `[8,14]`; forward1 and symmetric1) were reused by the
+  archive from its initial one-state study (`fit_scans/scan.json`), which
+  fvspec does not reproduce as a run. fvspec refits them, and the results
+  are bitwise identical, including the archived five-seed check. The first
+  gate run (`primary-full.json`) flagged exactly these 10 as "archived reuse,
+  fvspec refit". The rerun records them under `reuse_origin_differences`
+  instead.
+- **`chosen_energies.csv` (all 10 rows):**
+  - energy, χ², dof, χ²/dof and Q are identical;
+  - errors are identical except ROT 10: 0.10015633879001017 vs
+    0.10015633879001015 (1.4e-16, the ulp above);
+  - window and form match;
+  - 7 of the 10 are reused from `full-early` (ROT 0, 1, 2, 4, 9, 10, 13) and
+    3 are refit (ROT 3, 11, 12), as in the archive.
+- **Choices:**
+  - The archived status text became the qualification and the rationale is
+    verbatim. Status is `provisional` where the archive says "tentative",
+    otherwise `chosen`.
+  - ROT 5–8 are `unset`, with the archived reasons.
+  - The file reloads to the same rows and fit records.
+- **Ambiguous choice (real data):** `rot12-forward2-6-12` has competing
+  central minima (seeds 2–4). Choosing it without an acknowledgement is
+  refused ("acknowledge it explicitly and give a qualification"). With
+  `competing-minima` acknowledged it is written to
+  `choices/full-ambiguity.toml` and reloads.
+- **Failed replicas:** none in any fvspec fit and none in the archive
+  (`n_failed` = 0 for every archived row). The failed-replica path is covered
+  only by the injected-failure fixture test.
+- **Export:**
+  - 10 levels (`rot_idx` 0–4 and 9–13); all samples bitwise equal to the
+    chosen fit's E slots;
+  - estimates and jackknife errors reproduced from the stored replicas;
+  - unselected levels [5, 6, 7, 8];
+  - display order by energy: ROT 1, 0, 2, 4, 3, 9, 10, 11, 12, 13;
+  - `fvspec validate full-spectrum` passed.
+- **kbfit (read-only, separate process):**
+  - kbfit's own path (`SigmondLoader(...).energy_observables()`, then
+    `interacting_spectra`) loads a `SingleEnsembleEnergyCollection` with 10
+    interacting levels, ensemble `a12m375`, `psq=0 irrep=T1up`, samples
+    exact.
+  - kbfit's `select_fit_data` with a `LevelSelectionResolved` selected 0
+    levels, because kbfit selects by `(psq, irrep, level_index)` and the
+    spectroscopy export assigns no `level_index` (§8: ROT identity is not a
+    physical rank). The separate kbfit handoff artifact (§9) has to add
+    explicit level assignments.
+  - kbfit was not modified.
+
+The per-run `fit-parameters` digest change did not block anything: choices
+and the export pin each run's own digest, and reused fits record their
+source digests.
+
 ## Next unfinished milestone
 
-Not decided here. Candidates from §15:
+Not decided here. Candidates:
 
-- extend the scan to all retained20 levels and windows (the archived
-  primary grid, including symmetric forms);
+- the §9 kbfit handoff artifact: explicit `level_index` assignments,
+  reference-mass inputs, and a consumer validation (MDWF single-hadron
+  references are still open);
+- Gate 5 raw-input extension;
+- the interactive review app (§12) over the scan index, choices and export;
+- the pivot-stability comparisons (`pivot_stability.json`, td 9/10);
 - land the `FitResult.from_hdf5` count fix in sigmondsamplings;
-- decide whether to merge the slat re-export branch and install fvspec into
+- decide whether to merge `slat-correlator-exports` and install fvspec into
   `lqcd-ernest`.
