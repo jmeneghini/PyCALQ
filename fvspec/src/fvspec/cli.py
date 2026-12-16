@@ -208,6 +208,22 @@ def cmd_export(args) -> int:
     return 0 if report["passed"] else 1
 
 
+def cmd_kbfit_input(args) -> int:
+    from .kbfit_input import export_kbfit_input
+
+    outcome = export_kbfit_input(args.request, args.out, argv=["fvspec", *sys.argv[1:]])
+    if args.json:
+        _emit(outcome, True)
+    else:
+        _emit({"passed": outcome["passed"], "out": str(Path(args.out).resolve()),
+               "checks": outcome["checks"],
+               "failures": {ens: {name: c["failures"] for name, c in checks.items()
+                                  if c["failures"]}
+                            for ens, checks in outcome["ensembles"].items()
+                            if any(c["failures"] for c in checks.values())}}, False)
+    return 0 if outcome["passed"] else 1
+
+
 def cmd_choice_show(args) -> int:
     loaded = _project(args).choices(args.name)
     out = {"path": str(loaded["path"]), "policy": loaded["file"].policy,
@@ -341,6 +357,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--label", required=True, help="run label and exports/<label>/ name")
     p.add_argument("--profile", help="execution profile name")
     p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("kbfit-input", help="check typed SS spectra and write a kbfit input "
+                                          "(separate from the spectroscopy export)")
+    p.add_argument("request", help="kbfit input request TOML")
+    p.add_argument("--out", required=True, help="new output directory (must not exist)")
+    p.set_defaults(func=cmd_kbfit_input)
 
     choice = sub.add_parser("choice", help="reviewed choices")
     csub = choice.add_subparsers(dest="choice_command", required=True)

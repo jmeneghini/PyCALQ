@@ -690,3 +690,130 @@ archive's `cc17770d…` (a different identity scheme; Gate 2 is the equivalence 
 **Not reproduced.** The archive's conditional symmetric2 refits in the tmax extension
 (finite-T display) are not part of `s5-tmax-ext`; only forward2 rows are gated, which
 is every row in `endpoint_results.csv`.
+
+## §10 step 4: φ–ρ kbfit consumer (2026-12-16, Mac)
+
+Branch `claude/fvspec-step4-phirho-d3f1fc` (from `2d2efd5`, local only). The
+code is unchanged since `de76652`; this section was added afterwards. The
+spectroscopy export, the CLI's other commands and `publish.py` are untouched.
+The new command is the only change to `cli.py`.
+
+| Commit | Behavior |
+|---|---|
+| `3477dc4` | `fvspec kbfit-input REQUEST --out DIR` (`fvspec/kbfit_input.py`), a kbfit input built from typed SS spectra. It needs no fvspec project and no rotation or fit. |
+| `2446b0f` | Fixture tests for item 5. Each failure exits 1, leaves only `outcome.json`, and stores the outcome of each check separately. |
+| `595d979` | `fvspec/scripts/phirho_kbfit_candidate.py`: `request`, and `compare` (run in a separate kbfit process) |
+| `ace22e9` | The harness compares the unfiltered candidate file too. kbfit's selection had hidden an extra level. |
+| `de76652` | The manifest records `code_summary` (commit, dirty state, diff digest), not the raw diff |
+
+**What the export does.** The request pins each converted SS file by SHA-256
+and names the following:
+
+- the sampling (method, count, seed, skip);
+- the interacting unit (`phi`) and the energy types (`ecm`, `elab`, `delab`;
+  `ecm` is required);
+- the one absolute `psq = 0` reference;
+- the relative support (φ and ρ, psq 0–3) and the absolute support (φ,
+  psq 0–3);
+- explicit `[[levels]]` blocks `(ensemble, psq, irrep, levels)`, each with
+  optional expected NI assignments and ROT ids.
+
+The output is the following:
+
+- one `<name>.h5` (group `data`) per ensemble, holding bitwise copies of the
+  selected φ-unit levels in every requested energy type, plus the support
+  spectra. Bootstrap `SamplingInfo`, moving-frame keys, stored representations
+  and NI assignments are preserved, and no absolute-unit level is exported;
+- `ecm-covariance.h5`, the selected `ecm` covariance in kbfit's residual
+  order;
+- `kbfit-input.json`, written last.
+
+The manifest records per-array replica digests, the covariance order and, for
+each ensemble, the ROT/request-order identity. The identity is kept apart from
+the `(psq, irrep, level_index)` keys.
+
+Each ensemble goes through five checks in order. Each check is stored
+separately, and the later ones are `not-run` after a failure.
+
+| Check | What it requires |
+|---|---|
+| `loading` | The pinned digest, a single named ensemble, and `L` |
+| `level_selection` | Exactly one observable per requested key, energy type and unit; no level requested twice; NI assignments as requested; the required support; a non-empty selection |
+| `normalization` | Exactly one absolute `psq = 0` hadron, the reference; `PSQ0_phi_ref = 1`; every φ-unit array × `PSQ0_phi` equal to its lattice-unit counterpart, replica by replica |
+| `sample_alignment` | One sampling across ensembles, the requested one; 2001 finite values; `ecm = sqrt(elab² − P²)` and `delab = elab − Σ_NI sqrt(m² + p²)` in φ units, replica by replica; a bitwise readback of the written file |
+| `covariance` | The selected `ecm` covariance is finite, symmetric and positive definite (Cholesky); its condition number is recorded |
+
+Checks were measured on the source with tolerances rtol = atol = 1e-12. The
+largest deviations were 1.1e-16 for normalization and 1.5e-15 for the
+kinematics. A permutation applied to all arrays of an ensemble at once cannot
+be detected: bootstrap SS files have no sample IDs.
+
+**Tests.** `tests/test_kbfit_input.py` has 4 tests. They cover the copy,
+metadata and frames; kbfit's `ensemble_inputs_from` on the output; that ROT ids
+and request order are not keys; and exit statuses 0, 1 and 2.
+`tests/test_kbfit_input_failures.py` has 15 tests, one per failure:
+
+- changed source;
+- missing level;
+- duplicate level, requested twice or in the source;
+- wrong NI;
+- missing support;
+- empty selection;
+- wrong reference;
+- wrong units;
+- shuffled φ-unit replicas;
+- a level misordered consistently in both units (`ecm`, and separately
+  `delab`);
+- mixed sampling methods;
+- unrequested sampling;
+- singular covariance.
+
+The full fvspec suite gives **91 passed** in 64 s on the Mac: 72 existing tests
+plus these 19. It ran with `PYTHONPATH` = sigmondsamplings `9754e49`
+(slat-atomic, which contains `6a238c2`), then `fvspec/src`, then kbfit `src`,
+in the lqcd-dev env (Python 3.11.15).
+
+**φ–ρ regression.** Results are in
+`~/research/spectrum_analysis/two_scalar_fields/fvspec_candidate/`, with
+`REPORT.md`, `comparison.json` and `run.log`. The request uses the ten
+6-27-25 bootstrap SS files that `make_kbfit_data.py` reads, and the 40
+authored `elastic.toml` blocks. The candidate was read in a separate kbfit
+process in four ways:
+
+- the unfiltered file;
+- `ProjectDataSource` (`select_fit_data`);
+- `select_fit_data` and `ensemble_inputs_from` called directly;
+- a disposable `Project.plan(..., scratch=True)` run reopened with
+  `Run.open`/`RunDataSource`. This was in a scratch copy of the project's
+  authored files; the user's kbfit project was not written.
+
+All four views match the oracle bitwise in all 771 slots. That is 217 each of
+`ecm`, `elab` and `delab`, plus 120 support arrays, each with 2001 values;
+max |Δ| = 0. `ensemble_inputs` are equal, and the residual order equals the
+oracle's. The selected `ecm` covariance equals the oracle's bitwise, from
+`np.cov`, from `SamplingStats` and from fvspec's own export. All 771 replica
+digests match. L=40 psq3 A1 #5 is excluded and L=41 psq3 A1 #6 is kept.
+
+There were two negative controls. Forcing L40 #5 into the request still
+exports, since the request is valid, but the comparison exits 1. A missing
+psq-4 support exits 1 in `level_selection` for all ten ensembles.
+
+kbfit was used read-only from `~/code/lqcd/kbfit`, `dev` `83e07d6`. It is dirty
+with 85 entries, and its diff SHA-256 is `5dccc2d3…`. It is one commit past
+the oracle's `5a8665b`.
+
+**Not done / follow-ups.**
+
+- A kbfit fit on the candidate. The plan asks for an input comparison only.
+- The `delab` convention (continuum free energies from the `psq = 0` masses)
+  is the source's. A producer using a different convention needs a request
+  option.
+- Steps 3 and 5 run on other branches and still need integrating.
+
+**MDWF readiness (separate).** The MDWF scattering handoff is still
+**pending**. It lacks verified same-ensemble single-hadron reference samplings
+aligned with the retained20 rotation, and reviewed level assignments. The
+export path and its checks are ready: an MDWF request needs these, plus a
+reference mass in the requested unit. The checks would then report a missing
+reference or support in `level_selection`/`normalization` rather than writing
+a file. `gates/kbfit-load-full.json` remains the historical load-only result.
