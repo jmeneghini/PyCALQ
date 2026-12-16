@@ -111,4 +111,8 @@ cd fvspec && python -m pytest -q
 
 The tests generate a small averaged-bins project. They need a `sigmondsamplings`
 with the `slat.correlators`, `slat.io` and `slat.sampling` re-exports.
-On Ernest, run them in a batch job (`scripts/test.sbatch`).
+On Ernest, run them in a batch job (`scripts/test.sbatch`, from the PyCALQ
+checkout, with `-p green` while blue is busy). With no pytest arguments and 2 CPUs
+it runs the suite as two parallel file shards (about 1 minute); with arguments,
+one targeted pytest process. Do not edit the source tree while a job runs from it:
+runs record the code identity at plan time and refuse a changed one.

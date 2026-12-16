@@ -6,6 +6,7 @@ canonical JSON (sorted keys, no whitespace, ordered arrays kept in order).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -194,7 +195,19 @@ def strip_private(value: Any) -> Any:
 
 
 def environment_identity() -> dict[str, Any]:
-    """The running interpreter's environment: prefix, conda package digest, host."""
+    """The running interpreter's environment: prefix, conda package digest, host.
+
+    Reading every installed distribution's metadata costs ~0.7 s on lqcd-ernest,
+    and the installed set does not change within a process, so it is computed
+    once per process (a copy is returned).
+    """
+    import copy
+
+    return copy.deepcopy(_environment_identity())
+
+
+@functools.lru_cache(maxsize=1)
+def _environment_identity() -> dict[str, Any]:
     prefix = Path(sys.prefix)
     meta = prefix / "conda-meta"
     listing = sorted(p.name for p in meta.glob("*.json")) if meta.is_dir() else []
