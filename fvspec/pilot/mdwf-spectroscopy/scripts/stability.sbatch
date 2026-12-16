@@ -75,6 +75,7 @@ case "$PHASE" in
   match)
     comparison s5-matching ;;
   fits)
+    python scripts/make_stability_fit_specs.py s5-matching
     for s in td8-tn4 td9-tn4 td10-tn5 td10-tn4; do
       scan "s5-fits-$s" "a12m375-retained20-fits-$s" "s5-$s"
     done

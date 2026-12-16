@@ -28,6 +28,9 @@ TOL = {
     "paired": {"kind": "rel", "rel": 1e-8},
     "alarm_text": {"kind": "abs", "abs": 1e-6},
     "plan_rounded": {"kind": "abs", "abs": "half a unit of the last quoted digit"},
+    "reuse_rule": {"kind": "abs", "E": 0.005, "chi2": 0.01,
+                   "applies": "(8,4,4) refits of baseline rows the archive reused from its early "
+                              "scan (archived reuse rule); other quantities reported"},
 }
 FLOOR = 1e-14
 """Absolute floor of relative comparisons (expected values that are exactly zero)."""
@@ -37,6 +40,15 @@ class Gate:
     def __init__(self):
         self.checks: list[dict] = []
         self.flags: list[dict] = []
+        self.reported: list[dict] = []
+
+    def report(self, case, name, expected, measured, note):
+        """A measured difference with no archived tolerance: recorded, never a pass."""
+        diff = None if expected is None or measured is None else abs(measured - expected)
+        self.reported.append({"case": case, "name": name, "expected": expected,
+                              "measured": measured, "abs_diff": diff,
+                              "rel_diff": None if not diff or not expected else diff / abs(expected),
+                              "note": note})
 
     def _add(self, case, name, cls, expected, measured, passed, **extra):
         item = {"case": case, "name": name, "class": cls, "expected": expected,
@@ -161,6 +173,7 @@ def check(doc: dict, ref: Path, *, choices_sha256: str | None, perturb: bool) ->
                         "linear_algebra", abs_tol=1e-10)
         # Fits on the matched candidate, same window and form.
         gf = {f["level"]: f for f in got["fits"]}
+        reused_levels: set[int] = set()
         for f in exp["fits"]:
             lv, mine = f["level"], gf.get(f["level"])
             name = f"rot{lv}"
@@ -173,9 +186,32 @@ def check(doc: dict, ref: Path, *, choices_sha256: str | None, perturb: bool) ->
                     [*c["window"], c["model"]])
             g.exact(case, f"{name}:window_matches_baseline", mine["baseline"]["window"],
                     c["window"])
+            if setting == (8, 4, 4) and mine["baseline"].get("reused_from"):
+                # The archive did not refit (8,4,4): its row is the scan.json row, here a
+                # complete early fit reused under the archived rule. fvspec refits with five
+                # seeds, so only that rule applies; other differences are reported.
+                src = mine["baseline"]["reused_from"]
+                note = (f"archive (8,4,4) row is a reused early fit ({src['run_id']} "
+                        f"{src['fit_id']}); fresh five-seed refit")
+                g.close(case, f"{name}:E (reuse rule)", f["parameters"]["E"]["value"],
+                        c["E"]["value"], "reuse_rule", abs_tol=0.005)
+                g.close(case, f"{name}:chi2 (reuse rule)", f["chi2"], c["chi2"], "reuse_rule",
+                        abs_tol=0.01)
+                g.exact(case, f"{name}:n_failed", f["n_failed"], c["n_failed"])
+                for k, a, b in (("E", f["parameters"]["E"]["value"], c["E"]["value"]),
+                                ("E_error", f["parameters"]["E"]["error"], c["E"].get("error")),
+                                ("chi2", f["chi2"], c["chi2"]), ("Q", f["Q"], c["Q"])):
+                    g.report(case, f"{name}:{k}", a, b, note)
+                pr = mine.get("paired") or {}
+                for k in ("delta", "paired_error"):
+                    g.report(case, f"{name}:paired_{k}", 0.0, pr.get(k), note)
+                reused_levels.add(lv)
+                continue
             g.fit(case, name, f, c)
         for p in exp["paired_energy_differences_vs_baseline"]:
             lv, mine = p["level"], gf.get(p["level"])
+            if lv in reused_levels:
+                continue
             pr = (mine or {}).get("paired") or {}
             for k in ("delta", "paired_error", "z"):
                 g.close(case, f"rot{lv}:paired_{k}", p[k], pr.get(k), "paired", rel=1e-8)
@@ -273,7 +309,8 @@ def check(doc: dict, ref: Path, *, choices_sha256: str | None, perturb: bool) ->
     arch = {str(s["level"]): s["status"] for s in expected["baseline_choices"]["selection"]}
     g.exact("rot5-8-unset", "qualifications_equal_archived_statuses", arch, sel["qualifications"])
     if choices_sha256:
-        g.exact("rot5-8-unset", "choices_digest_before_equals_after", choices_sha256, sel["sha256"])
+        g.exact("rot5-8-unset", "choices_digest_before_equals_after",
+                choices_sha256.removeprefix("sha256:"), sel["sha256"].removeprefix("sha256:"))
     g.exact("rot5-8-unset", "scan_rows_for_rot5-8_present", [5, 6, 7, 8],
             sorted({r["level"] for r in w["start_time"] if r["level"] in (5, 6, 7, 8)}))
 
@@ -304,7 +341,8 @@ def check(doc: dict, ref: Path, *, choices_sha256: str | None, perturb: bool) ->
     return {"schema": "fvspec.stability-gate/1", "comparison": doc["run_id"],
             "reference": str(ref), "tolerance_classes": TOL, "perturbed": perturb,
             "passed": not failed, "n_checks": len(g.checks), "n_failed": len(failed),
-            "cases": by_case, "failed": failed, "flags": g.flags, "checks": g.checks}
+            "cases": by_case, "failed": failed, "flags": g.flags, "reported": g.reported,
+            "checks": g.checks}
 
 
 def main(argv=None) -> int:
