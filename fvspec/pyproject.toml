@@ -22,6 +22,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# The browser review app (`fvspec review --serve`); loaders and CLI work without it.
+app = ["dash>=2.9", "plotly>=5"]
 
 [project.scripts]
 fvspec = "fvspec.cli:main"
