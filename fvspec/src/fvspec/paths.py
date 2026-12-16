@@ -142,6 +142,16 @@ class ProjectPaths:
         return _toml(self.basis_dir, name)
 
     @property
+    def fit_dir(self) -> Path:
+        return self.configs / "fit"
+
+    def fit_preset(self, name: str) -> Path:
+        return _toml(self.fit_dir, name)
+
+    def choice(self, name: str) -> Path:
+        return _toml(self.choices, name)
+
+    @property
     def ensembles_dir(self) -> Path:
         return self.configs / "ensembles"
 

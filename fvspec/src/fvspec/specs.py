@@ -192,6 +192,132 @@ class RotationSpec(StrictModel):
         return self
 
 
+# ---------------------------------------------------------------------------
+# configs/fit/<name>.toml: a frozen fit preset
+# ---------------------------------------------------------------------------
+
+MODEL_FORMS: dict[str, tuple[tuple[str, ...], str]] = {
+    "forward1": (("A", "E"), "A*exp(-E*(t-t0))"),
+    "forward2": (("A", "E", "B", "gap"),
+                 "A*exp(-E*(t-t0)) + B*exp(-(E+gap)*(t-t0))"),
+    "symmetric1": (("A", "E"), "A*(exp(-E*(t-t0)) + exp(-E*(T-t-t0)))"),
+    "symmetric2": (("A", "E", "B", "gap"),
+                   "A*(exp(-E*(t-t0)) + exp(-E*(T-t-t0))) "
+                   "+ B*(exp(-(E+gap)*(t-t0)) + exp(-(E+gap)*(T-t-t0)))"),
+}
+"""Implemented model forms: parameter order and the exact formula (t0 = window start)."""
+
+
+class FitModelSpec(StrictModel):
+    form: Literal["forward1", "forward2", "symmetric1", "symmetric2"]
+    formula: str
+    """Must equal the implemented formula for ``form`` (guards against drift)."""
+    amplitude_reference: Literal["window-start"] = "window-start"
+    params: list[str]
+    bounds: dict[str, list[float]]
+    initial: dict[str, float]
+    seeds: list[dict[str, float]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        names, formula = MODEL_FORMS[self.form]
+        if tuple(self.params) != names:
+            raise ValueError(f"params for {self.form} must be {list(names)}")
+        if self.formula != formula:
+            raise ValueError(f"formula for {self.form} must be {formula!r}")
+        for table, label in ((self.bounds, "bounds"), (self.initial, "initial")):
+            if set(table) != set(names):
+                raise ValueError(f"{label} must give exactly {list(names)}")
+        for name, pair in self.bounds.items():
+            if len(pair) != 2 or not pair[0] < pair[1]:
+                raise ValueError(f"bounds.{name} must be [lower, upper] with lower < upper")
+        for i, seed in enumerate(self.seeds):
+            if set(seed) != set(names):
+                raise ValueError(f"seeds[{i}] must give exactly {list(names)}")
+            for name, value in seed.items():
+                lo, hi = self.bounds[name]
+                if not lo <= value <= hi:
+                    raise ValueError(f"seeds[{i}].{name}={value} outside bounds")
+        return self
+
+
+class FitNormalization(StrictModel):
+    kind: Literal["full-sample-at-window-start"]
+    """Divide every sample by the full-sample value at the window's first time."""
+
+
+class FitCovariance(StrictModel):
+    kind: Literal["fixed-full-jackknife-per-window"]
+    whitening: Literal["full-rank-cholesky"]
+    """Reject (before minimizing) any window whose whitening is not a full-rank Cholesky."""
+
+
+class FitMinimizer(StrictModel):
+    algorithm: str
+    options: dict[str, int | float | str | bool] = {}
+
+
+class FitScreening(StrictModel):
+    min_Q: float = Field(ge=0, le=1)
+    """Central fits with Q below this are kept central-only (no jackknife error)."""
+    boundary_below: dict[str, float] = {}
+    """A central parameter below this value is a boundary hit (central-only)."""
+    boundary_above: dict[str, float] = {}
+    competing_delta_chi2: float = Field(default=1.0, ge=0)
+    competing_delta_E: float = Field(default=0.05, ge=0)
+
+
+class FitResampling(StrictModel):
+    method: Literal["fit-every-replica"] = "fit-every-replica"
+    x0: Literal["best-central-trial"] = "best-central-trial"
+    backend: Literal["serial"] = "serial"
+    failed_replicas: Literal["invalidate-standard-jackknife"] = "invalidate-standard-jackknife"
+
+
+class FitPreset(_Named):
+    schema_version: Literal[1]
+    description: str | None = None
+    q_definition: str
+    models: dict[str, FitModelSpec] = Field(min_length=1)
+    normalization: FitNormalization
+    covariance: FitCovariance
+    minimizer: FitMinimizer
+    screening: FitScreening
+    resampling: FitResampling = FitResampling()
+
+
+class FitSelect(StrictModel):
+    preset: str
+    models: list[str] = Field(min_length=1)
+
+
+class ScanSpec(StrictModel):
+    """Fit windows per rotated level (inclusive ``[tmin, tmax]``)."""
+
+    levels: list[int] = Field(min_length=1)
+    windows: list[list[int]] | None = None
+    tmin: list[int] | None = None
+    tmax_by_rot: list[int] | None = None
+
+    @model_validator(mode="after")
+    def _grid(self):
+        if (self.windows is None) == (self.tmin is None or self.tmax_by_rot is None):
+            raise ValueError("give either windows = [[tmin, tmax], ...] or tmin + tmax_by_rot")
+        for w in self.windows or []:
+            if len(w) != 2 or not 0 <= w[0] < w[1]:
+                raise ValueError(f"window {w} must be [tmin, tmax] with 0 <= tmin < tmax")
+        if len(set(self.levels)) != len(self.levels) or min(self.levels) < 0:
+            raise ValueError("levels must be distinct and nonnegative")
+        return self
+
+    def windows_for(self, level: int) -> list[tuple[int, int]]:
+        if self.windows is not None:
+            return [tuple(w) for w in self.windows]
+        if level >= len(self.tmax_by_rot):
+            raise ValueError(f"tmax_by_rot has no entry for level {level}")
+        return [(t, self.tmax_by_rot[level]) for t in self.tmin]
+
+
 class AnalysisSpec(_Named):
     schema_version: Literal[1]
     description: str | None = None
@@ -202,6 +328,8 @@ class AnalysisSpec(_Named):
     transforms: TransformsSpec = TransformsSpec()
     basis: BasisSelect
     rotation: RotationSpec
+    fit: FitSelect | None = None
+    scan: ScanSpec | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +353,60 @@ class ProfileSpec(_Named):
     threads: int = Field(default=1, gt=0)
     conda_env: str | None = None
     slurm: SlurmResources | None = None
+
+
+# ---------------------------------------------------------------------------
+# choices/<name>.toml
+# ---------------------------------------------------------------------------
+
+
+class ChoiceEstimate(StrictModel):
+    parameter: str
+    value: float
+    error: float | None = None
+
+
+class FitChoice(StrictModel):
+    observable: str
+    level: int
+    status: Literal["chosen", "provisional", "unset"]
+    reviewer: str
+    rationale: str | None = None
+    qualification: str | None = None
+    rotation_run: str
+    rotation_artifact_sha256: str
+    pivot_id: str
+    scan_run: str
+    scan_index_sha256: str | None = None
+    fit_parameters_sha256: str | None = None
+    fit_id: str | None = None
+    model: str | None = None
+    tmin: int | None = None
+    tmax: int | None = None
+    estimate: ChoiceEstimate | None = None
+
+    @model_validator(mode="after")
+    def _complete(self):
+        if self.status != "unset":
+            missing = [k for k in ("scan_index_sha256", "fit_parameters_sha256", "fit_id", "model",
+                                   "tmin", "tmax", "estimate") if getattr(self, k) is None]
+            if missing:
+                raise ValueError(f"a {self.status} choice needs {missing}")
+        return self
+
+
+class ChoicesFile(_Named):
+    schema_version: Literal[1]
+    kind: Literal["fvspec.choices"]
+    created: str
+    choices: list[FitChoice] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique(self):
+        keys = [c.observable for c in self.choices]
+        if len(set(keys)) != len(keys):
+            raise ValueError("one choice per observable")
+        return self
 
 
 M = TypeVar("M", bound=StrictModel)

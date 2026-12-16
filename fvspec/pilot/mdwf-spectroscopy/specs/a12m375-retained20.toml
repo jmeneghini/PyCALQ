@@ -1,6 +1,7 @@
 # a12m375 retained20 rotation (milestone 1). Settings reproduce A/gevp/config.json:
 # complex fixed full-sample SinglePivot, (td, t0, tN) = (8, 4, 4), cut 1/150, alarm -5/150.
-# Fit and scan sections arrive with milestone 3.
+# [fit]/[scan]: ROT 0 forward two-exponential windows of the archived primary scan
+# (five central seeds); plan with --through scan --rotation RUN.
 schema_version = 1
 name = "a12m375-retained20-primary"
 
@@ -47,3 +48,11 @@ rotated_name = "MDWF_GEVP"
 times = "all"
 write_rotated_bins = true
 upper_triangle_only = true
+
+[fit]
+preset = "two-exp-primary"
+models = ["forward2"]
+
+[scan]
+levels = [0]
+windows = [[3, 14], [5, 14]]

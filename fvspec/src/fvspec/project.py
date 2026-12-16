@@ -19,6 +19,8 @@ from .paths import PROJECT_FILE, ProjectPaths
 from .specs import (
     AnalysisSpec,
     BasisSpec,
+    ChoicesFile,
+    FitPreset,
     InputSpec,
     ProfileSpec,
     ProjectFile,
@@ -35,6 +37,8 @@ _KINDS: dict[str, tuple[str, type]] = {
     "basis": ("basis_dir", BasisSpec),
     "spec": ("specs", AnalysisSpec),
     "profile": ("profiles", ProfileSpec),
+    "fit": ("fit_dir", FitPreset),
+    "choices": ("choices", ChoicesFile),
 }
 
 
@@ -216,6 +220,8 @@ class Project:
             except SpecError:
                 continue
             refs = [(spec.input.ref, "input"), (spec.basis.ref, "basis")]
+            if spec.fit is not None:
+                refs.append((spec.fit.preset, "fit"))
             if spec.sampling.reference:
                 refs.append((spec.sampling.reference, "input"))
             for ref, ref_kind in refs:
@@ -249,11 +255,20 @@ class Project:
     # ------------------------------------------------------------------
 
     def plan(self, spec: str, *, through: str = "rotate", label: str | None = None,
-             request: dict[str, Any] | None = None) -> list[RunHandle]:
+             request: dict[str, Any] | None = None, rotation: str | None = None) -> list[RunHandle]:
         """Resolve ``spec`` and freeze one run per stage up to ``through``."""
         from .planning import plan
 
-        return plan(self, spec, through=through, label=label, request=request)
+        return plan(self, spec, through=through, label=label, request=request, rotation=rotation)
+
+    def load_fit_preset(self, selector: str):
+        return self.load("fit", selector)
+
+    def choices(self, selector: str):
+        """Resolve every choice in ``choices/<selector>.toml`` to its pinned fit record."""
+        from .choices import load_choices
+
+        return load_choices(self, selector)
 
     def runs(self) -> list[RunHandle]:
         from .runs import RunHandle
@@ -264,16 +279,17 @@ class Project:
                 if p.is_dir() and not p.name.startswith(".")]
 
     def run(self, selector: str) -> RunHandle:
-        """A run by exact ID, unique ID prefix, or unique label."""
+        """A run by exact ID, then exact label, then unique ID prefix."""
         from .runs import RunHandle
 
         exact = self._paths.run(selector).root
         if exact.is_dir():
             return RunHandle(self, selector)
-        candidates = []
-        for run in self.runs():
-            if run.run_id.startswith(selector) or run.label == selector:
-                candidates.append(run)
+        # An exact label wins over an ID prefix ("rot" must not also match "rotate-...").
+        runs = self.runs()
+        candidates = [run for run in runs if run.label == selector]
+        if not candidates:
+            candidates = [run for run in runs if run.run_id.startswith(selector)]
         if not candidates:
             raise SelectionError(f"no run matches {selector!r}")
         if len(candidates) > 1:

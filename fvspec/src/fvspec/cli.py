@@ -67,7 +67,7 @@ def cmd_inputs_verify(args) -> int:
     project = _project(args)
     if args.metadata_only:
         path, spec = project.load_input(args.name)
-        obs = project._observe_input(spec, project.paths.relative(path))  # noqa: SLF001
+        obs = project._observe_input(spec, project.paths.relative(path))
         _emit(obs, args.json)
         return 0 if obs["exists"] and obs.get("group_present") else 2
     from .resolve import resolve_input
@@ -83,7 +83,7 @@ def cmd_plan(args) -> int:
 
     project = _project(args)
     runs = project.plan(args.spec, through=args.through, label=args.label,
-                        request={"argv": ["fvspec", *sys.argv[1:]]})
+                        request={"argv": ["fvspec", *sys.argv[1:]]}, rotation=args.rotation)
     document = plan_document(project, args.spec, args.through, runs)
     if args.out:
         out = project.paths.authored(args.out)
@@ -116,8 +116,6 @@ def cmd_run(args) -> int:
         run_ids = [project.run(args.run).run_id]
     else:
         raise FvspecError("give a run selector or --plan")
-    from .stages import rotate
-
     outcomes = []
     for run_id in run_ids:
         run = project.run(run_id)
@@ -125,15 +123,24 @@ def cmd_run(args) -> int:
             outcomes.append({"run_id": run_id, "status": "already-published",
                              "attempt_id": run.results["attempt_id"]})
             continue
-        outcomes.append(rotate.execute(run, profile=profile, argv=["fvspec", *sys.argv[1:]]))
+        worker = _stage_module(run.stage)
+        outcomes.append(worker.execute(run, profile=profile, argv=["fvspec", *sys.argv[1:]]))
     _emit({"outcomes": outcomes}, args.json)
     return 0
 
 
-def cmd_validate(args) -> int:
-    from .stages.rotate import validate_published
+def _stage_module(stage: str):
+    from .stages import rotate, scan
 
-    report = validate_published(_project(args).run(args.run))
+    modules = {"rotate": rotate, "scan": scan}
+    if stage not in modules:
+        raise FvspecError(f"no worker for stage {stage!r}")
+    return modules[stage]
+
+
+def cmd_validate(args) -> int:
+    run = _project(args).run(args.run)
+    report = _stage_module(run.stage).validate_published(run)
     _emit(report, args.json)
     return 0 if report["passed"] else 1
 
@@ -148,10 +155,56 @@ def cmd_show(args) -> int:
     return 0
 
 
+def cmd_fits(args) -> int:
+    from .stages.scan import load_index
+
+    run = _project(args).run(args.run)
+    rows = []
+    for row in load_index(run)["rows"]:
+        central = row.get("central", {})
+        energy = row.get("parameters", {}).get("E", {})
+        rows.append({"fit_id": row["fit_id"], "status": row["status"],
+                     "chi2_per_dof": central.get("chi2_per_dof"), "Q": central.get("Q"),
+                     "E": energy.get("value", central.get("params", {}).get("E")),
+                     "E_error": energy.get("error"), "reason": row.get("reason")})
+    if args.json:
+        _emit(rows, True)
+    else:
+        for r in rows:
+            err = "" if r["E_error"] is None else f" +- {r['E_error']:.6g}"
+            e = "" if r["E"] is None else f"  E={r['E']:.9g}{err}"
+            q = "" if r["Q"] is None else f"  Q={r['Q']:.4g}"
+            print(f"{r['fit_id']}  {r['status']}{q}{e}" + (f"  ({r['reason']})" if r["reason"]
+                                                          else ""))
+    return 0
+
+
+def cmd_choose(args) -> int:
+    from .choices import make_choice, write_choices
+
+    project = _project(args)
+    choice = make_choice(project, args.scan, args.fit_id, reviewer=args.reviewer,
+                         status=args.status, rationale=args.rationale,
+                         qualification=args.qualification)
+    path = write_choices(project, args.name, [choice])
+    _emit({"written": str(path), **choice.model_dump(exclude_none=True)}, args.json)
+    return 0
+
+
+def cmd_choice_show(args) -> int:
+    loaded = _project(args).choices(args.name)
+    out = {"path": str(loaded["path"]),
+           "resolved": {k: (None if v is None else v.to_dict())
+                        for k, v in loaded["resolved"].items()}}
+    _emit(out, args.json)
+    return 0
+
+
 def cmd_runs(args) -> int:
     rows = []
     for run in _project(args).runs():
         rows.append({"run_id": run.run_id, "label": run.label, "frozen": run.is_frozen,
+                     "stage": run.stage if run.is_frozen else None,
                      "published": run.is_published})
     _emit(rows if args.json else "\n".join(
         f"{r['run_id']}  label={r['label']}  published={r['published']}" for r in rows), args.json)
@@ -199,6 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--through", default="rotate")
     p.add_argument("--label", help="unique human label for the run")
     p.add_argument("--out", help="write the plan JSON here (project-relative)")
+    p.add_argument("--rotation", help="published rotate run a scan consumes (ID, prefix, label)")
     p.set_defaults(func=cmd_plan)
 
     p = sub.add_parser("run", help="execute a new attempt of frozen runs")
@@ -214,6 +268,27 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("show", help="identities and attempts of a run")
     p.add_argument("run")
     p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("fits", help="list the fits of a published scan run")
+    p.add_argument("run")
+    p.set_defaults(func=cmd_fits)
+
+    p = sub.add_parser("choose", help="record a reviewed fit choice (new choices file)")
+    p.add_argument("scan", help="published scan run")
+    p.add_argument("fit_id")
+    p.add_argument("--name", required=True, help="choices file name (choices/<name>.toml)")
+    p.add_argument("--reviewer", required=True)
+    p.add_argument("--status", choices=("chosen", "provisional"), default="chosen")
+    p.add_argument("--rationale")
+    p.add_argument("--qualification")
+    p.set_defaults(func=cmd_choose)
+
+    choice = sub.add_parser("choice", help="reviewed choices")
+    csub = choice.add_subparsers(dest="choice_command", required=True)
+    csub.add_parser = add_parser.__get__(csub)
+    p = csub.add_parser("show", help="verify and resolve a choices file")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_choice_show)
 
     p = sub.add_parser("runs", help="list runs")
     p.set_defaults(func=cmd_runs)

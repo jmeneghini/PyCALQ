@@ -20,15 +20,14 @@ from .errors import FvspecError
 from .identity import (
     code_identity,
     digest_bytes,
-    digest_value,
     environment_identity,
     strip_private,
 )
 from .publish import atomic_write, claim_dir, dumps_json, publish_new
-from .resolve import ResolvedRotate, resolve_rotate
+from .resolve import resolve_rotate
 from .runs import RunHandle
 
-STAGES = ("rotate",)
+STAGES = ("rotate", "scan")
 MANIFEST_KIND = "fvspec.run-manifest"
 
 
@@ -45,7 +44,7 @@ def _new_run_id(stage: str, spec_hash: str, moment: datetime) -> str:
     return f"{stage}-{stamp}-{spec_hash.split(':', 1)[1][:8]}-{secrets.token_hex(3)}"
 
 
-def _snapshot_sources(project, resolved: ResolvedRotate, source_dir: Path) -> dict[str, str]:
+def _snapshot_sources(project, resolved, source_dir: Path) -> dict[str, str]:
     digests = {}
     files = [project.paths.project_file, *resolved.sources]
     for path in dict.fromkeys(Path(p).resolve() for p in files):
@@ -69,12 +68,12 @@ def _code_summary(code: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def freeze_rotate(project, resolved: ResolvedRotate, *, label: str | None = None,
+def freeze(project, resolved, *, label: str | None = None,
                   request: dict[str, Any] | None = None) -> RunHandle:
     paths = project.paths
     paths.runs.mkdir(parents=True, exist_ok=True)
     created = utc_now()
-    run_id = _new_run_id("rotate", resolved.spec_hash, created)
+    run_id = _new_run_id(resolved.stage, resolved.spec_hash, created)
     run_paths = paths.run(run_id)
     claim_dir(run_paths.root)
 
@@ -88,7 +87,7 @@ def freeze_rotate(project, resolved: ResolvedRotate, *, label: str | None = None
     environment = {"code": strip_private(code), "environment": environment_identity()}
     atomic_write(run_paths.environment, dumps_json(environment))
 
-    request_doc = {"schema_version": 1, "stage": "rotate", "through": "rotate",
+    request_doc = {"schema_version": 1, "stage": resolved.stage, "through": resolved.stage,
                    "spec": paths.relative(resolved.spec_path), "created": _iso(created),
                    "argv": list((request or {}).get("argv", sys.argv))}
     if label:
@@ -103,31 +102,21 @@ def freeze_rotate(project, resolved: ResolvedRotate, *, label: str | None = None
     resolved_text = dump_toml(resolved_doc)
     atomic_write(run_paths.resolved, resolved_text)
     atomic_write(run_paths.inputs, dumps_json({
-        "schema_version": 1, "inputs": [i.record() for i in resolved.inputs],
+        "schema_version": 1, "inputs": resolved.input_records(),
         "coverage": resolved.coverage}))
 
-    ops = resolved.science["basis"]["operators"]
     manifest = {
         "schema_version": 1,
         "kind": MANIFEST_KIND,
         "run_id": run_id,
-        "stage": "rotate",
+        "stage": resolved.stage,
         "created": _iso(created),
         "project": project.name,
         "spec": {"name": resolved.spec.name, "file": paths.relative(resolved.spec_path),
                  "hash": resolved.spec_hash},
         "config": {"file": "resolved.toml", "sha256": digest_bytes(resolved_text.encode())},
-        "basis": {"name": resolved.science["basis"]["name"], "count": len(ops),
-                  "operators_sha256": digest_value(ops)},
-        "times": resolved.science["times"],
-        "inputs": [{
-            "role": i.role, "name": i.spec.name, "locator": str(i.file), "group": i.spec.group,
-            "sha256": i.identity["sha256"], "identity_digest": i.digest,
-            "verification": i.locator["verification"], "data": i.spec.data,
-            **({"sample_ids_sha256": i.identity["sample_ids"]["sha256"],
-                "sample_ids_count": i.identity["sample_ids"]["count"]}
-               if i.identity["sample_ids"] else {}),
-        } for i in resolved.inputs],
+        **resolved.manifest_extra(),
+        "inputs": resolved.manifest_inputs(),
         "code": _code_summary(code),
         "environment": {"file": "environment.json",
                         "sha256": digest_bytes(run_paths.environment.read_bytes())},
@@ -140,15 +129,29 @@ def freeze_rotate(project, resolved: ResolvedRotate, *, label: str | None = None
 
 
 def plan(project, spec: str, *, through: str = "rotate", label: str | None = None,
-         request: dict[str, Any] | None = None) -> list[RunHandle]:
+         request: dict[str, Any] | None = None, rotation: str | None = None) -> list[RunHandle]:
+    """Freeze runs up to ``through``.
+
+    ``--through scan`` plans the scan only and needs ``rotation``: an existing,
+    published and validated rotate run selected by ID, prefix or label.
+    """
     if through not in STAGES:
         raise FvspecError(f"--through {through!r} is not implemented; available: {', '.join(STAGES)}")
+    if through == "scan" and rotation is None:
+        raise FvspecError("--through scan needs --rotation RUN (a published rotate run)")
+    if through == "rotate" and rotation is not None:
+        raise FvspecError("--rotation applies to --through scan")
     if label is not None:
         for run in project.runs():
             if run.label == label:
                 raise FvspecError(f"label {label!r} is already used by run {run.run_id}")
-    resolved = resolve_rotate(project, spec)
-    return [freeze_rotate(project, resolved, label=label, request=request)]
+    if through == "scan":
+        from .resolve_scan import resolve_scan
+
+        resolved = resolve_scan(project, spec, rotation)
+    else:
+        resolved = resolve_rotate(project, spec)
+    return [freeze(project, resolved, label=label, request=request)]
 
 
 def plan_document(project, spec: str, through: str, runs: list[RunHandle]) -> dict[str, Any]:

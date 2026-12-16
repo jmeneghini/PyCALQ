@@ -56,9 +56,30 @@ class ResolvedRotate:
     coverage: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
+    stage = "rotate"
+
     @property
     def spec_hash(self) -> str:
         return digest_value(self.science)
+
+    def input_records(self) -> list[dict[str, Any]]:
+        return [i.record() for i in self.inputs]
+
+    def manifest_inputs(self) -> list[dict[str, Any]]:
+        return [{
+            "role": i.role, "name": i.spec.name, "locator": str(i.file), "group": i.spec.group,
+            "sha256": i.identity["sha256"], "identity_digest": i.digest,
+            "verification": i.locator["verification"], "data": i.spec.data,
+            **({"sample_ids_sha256": i.identity["sample_ids"]["sha256"],
+                "sample_ids_count": i.identity["sample_ids"]["count"]}
+               if i.identity["sample_ids"] else {}),
+        } for i in self.inputs]
+
+    def manifest_extra(self) -> dict[str, Any]:
+        ops = self.science["basis"]["operators"]
+        return {"basis": {"name": self.science["basis"]["name"], "count": len(ops),
+                          "operators_sha256": digest_value(ops)},
+                "times": self.science["times"]}
 
     def input(self, role: str) -> ResolvedInput:
         (match,) = [i for i in self.inputs if i.role == role]
@@ -177,8 +198,8 @@ def resolve_input(project, role: str, selector: str, group: str | None = None) -
                "verification": "content-digest-computed-at-plan"
                + ("; matches pinned" if spec.sha256 else "; not pinned")}
     resolved = ResolvedInput(role, spec, spec_path, file, identity, locator)
-    resolved._index = index  # noqa: SLF001 - transient, never serialized
-    resolved._sample_ids = sample_ids  # noqa: SLF001
+    resolved._index = index
+    resolved._sample_ids = sample_ids
     return resolved
 
 
@@ -243,7 +264,7 @@ def resolve_rotate(project, spec_selector: str) -> ResolvedRotate:
         ops = [parse_operator(op.key) for op in basis.operators]
     except Exception as exc:
         raise ResolutionError(f"{project.paths.relative(basis_path)}: unparsable operator: {exc}") from exc
-    index = main._index  # noqa: SLF001
+    index = main._index
     available = set(index.operators)
     absent = [str(op) for op in ops if op not in available]
     if absent:
@@ -273,7 +294,7 @@ def resolve_rotate(project, spec_selector: str) -> ResolvedRotate:
         if ref.identity["sampling"] != sampling:
             raise InputIdentityError(
                 f"sampling reference plan {ref.identity['sampling']} differs from {sampling}")
-        ref_times, _ = resolve_basis_coverage(ref._index, ops, times,  # noqa: SLF001
+        ref_times, _ = resolve_basis_coverage(ref._index, ops, times,
                                               label=f"reference {ref.spec.name!r}")
         assert ref_times == times
         inputs.append(ref)

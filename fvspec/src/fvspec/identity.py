@@ -43,7 +43,7 @@ def file_digest(path: str | Path, chunk: int = 1 << 22) -> str:
 def normalize_digest(value: str) -> str:
     """Accept a bare hex SHA-256 or ``sha256:<hex>``; return the prefixed form."""
     value = value.strip().lower()
-    hexpart = value[len(PREFIX):] if value.startswith(PREFIX) else value
+    hexpart = value.removeprefix(PREFIX)
     if len(hexpart) != 64 or any(c not in "0123456789abcdef" for c in hexpart):
         raise ValueError(f"not a SHA-256 digest: {value!r}")
     return PREFIX + hexpart
