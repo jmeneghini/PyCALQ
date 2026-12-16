@@ -126,6 +126,8 @@ class _Scan:
                "flags": row_flags(row)}
         if row.get("reason"):
             out["reason"] = row["reason"]
+        if row.get("reused_from"):
+            out["reused_from"] = {k: row["reused_from"][k] for k in ("run_id", "fit_id")}
         if "diagnostics" in row:
             d = row["diagnostics"]
             out["bound_counts"] = d["bound_counts"]

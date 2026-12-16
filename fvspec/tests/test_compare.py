@@ -317,6 +317,7 @@ def test_fits_carry_both_windows_sources_and_paired_differences(stability):
     assert f0["candidate"]["scan_run"] == Project(root).run("fits-rep").run_id
     assert f0["candidate"]["window"] == f0["baseline"]["window"] == [1, 8]
     assert f0["paired"]["delta"] == 0.0 and f0["paired"]["paired_error"] == 0.0
+    assert "reused_from" not in f0["baseline"]          # fitted in this scan, not reused
     for f in td5["fits"]:
         assert f["paired"]["status"] == "paired"
         assert set(f["paired"]) >= {"delta", "paired_error", "z"}
