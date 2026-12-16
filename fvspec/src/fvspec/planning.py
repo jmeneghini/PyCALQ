@@ -29,7 +29,7 @@ from .publish import atomic_write, claim_dir, dumps_json, publish_new
 from .resolve import resolve_rotate
 from .runs import RunHandle
 
-STAGES = ("rotate", "scan", "export")
+STAGES = ("rotate", "scan", "export", "compare")
 MANIFEST_KIND = "fvspec.run-manifest"
 
 
@@ -127,6 +127,7 @@ def plan(project, spec: str, *, through: str = "rotate", label: str | None = Non
     ``--through scan`` plans the scan only and needs ``rotation``: an existing,
     published and validated rotate run selected by ID, prefix or label.
     ``--through export`` takes a choices file as ``spec`` and plans its export.
+    ``--through compare`` takes a stability comparison (``configs/compare/<name>.toml``).
     """
     if through not in STAGES:
         raise FvspecError(f"--through {through!r} is not implemented; available: {', '.join(STAGES)}")
@@ -142,6 +143,10 @@ def plan(project, spec: str, *, through: str = "rotate", label: str | None = Non
         from .resolve_scan import resolve_scan
 
         resolved = resolve_scan(project, spec, rotation)
+    elif through == "compare":
+        from .resolve_compare import resolve_compare
+
+        resolved = resolve_compare(project, spec)
     elif through == "export":
         from .resolve_export import resolve_export
 

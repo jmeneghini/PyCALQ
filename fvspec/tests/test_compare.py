@@ -148,7 +148,7 @@ def _scan_spec(root, name, rotation_spec, windows_by_level):
 
         [scan]
         levels = [{first}]
-        windows = [{windows_by_level[first]}]
+        windows = [{list(windows_by_level[first])}]
         """)
     for level in levels[1:]:
         tmin, tmax = windows_by_level[level]
@@ -183,10 +183,16 @@ def stability(tmp_path_factory):
     assert rotate.execute(base)["status"] == "published"
     (run,) = project.plan("specs/cmp.toml", through="scan", label="base-scan", rotation="rot")
     assert scan.execute(run)["status"] == "published"
-    choices = [make_choice(project, "base-scan", "rot0-forward2-1-8", reviewer="t",
-                           rationale="stable"),
-               make_choice(project, "base-scan", "rot1-forward2-1-8", reviewer="t",
-                           status="provisional", rationale="broad", qualification="tentative"),
+    index = scan.load_index(Project(root).run("base-scan"))
+
+    def pick(fid, status):
+        row = scan.find_row(index, fid)
+        assert row["status"] == "complete", row
+        flags = scan.row_flags(row)
+        return make_choice(project, "base-scan", fid, reviewer="t", status=status,
+                           rationale="fixture", acknowledge=flags,
+                           qualification="tentative" if flags or status != "chosen" else None)
+    choices = [pick("rot0-forward2-1-8", "chosen"), pick("rot1-forward2-1-8", "provisional"),
                make_unset_choice(project, "base-scan", 2, reviewer="t", rationale="not resolved")]
     write_choices(project, "base", choices)
 
@@ -216,7 +222,8 @@ def stability(tmp_path_factory):
                                      "-0.0005")
     correlators.SinglePivot.from_matrix = alarm
     try:
-        assert rotate.execute(r)["status"] == "failed"
+        with pytest.raises(correlators.PivotError, match="below alarm"):
+            rotate.execute(r)
     finally:
         correlators.SinglePivot.from_matrix = original
 
