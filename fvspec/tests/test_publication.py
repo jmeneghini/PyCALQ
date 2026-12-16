@@ -263,3 +263,113 @@ def test_publish_new_failures_leave_no_temp(tmp_path, monkeypatch):
         publish_new(tmp_path / "other.toml", "x")
     monkeypatch.undo()
     assert not (tmp_path / "other.toml").exists() and _leftovers(tmp_path) == []
+
+
+def _shared_dir(tmp_path: Path, name: str) -> Path:
+    """``FVSPEC_ATOMIC_TEST_DIR`` puts the race on a shared filesystem (e.g. RAID)."""
+    base = os.environ.get("FVSPEC_ATOMIC_TEST_DIR")
+    if not base:
+        return tmp_path
+    path = Path(base) / f"{name}-{os.uname().nodename}-{os.getpid()}"
+    path.mkdir(parents=True)
+    return path
+
+
+_WRITER = """
+import sys, time
+from pathlib import Path
+from fvspec.publish import atomic_write
+target, i, n, go = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), Path(sys.argv[4])
+while not go.exists():
+    time.sleep(0.001)
+payload = (b"%02d" % i) * (1 << 17)
+for k in range(n):
+    atomic_write(target, payload)
+"""
+
+_PUBLISHER = """
+import sys, time
+from pathlib import Path
+from fvspec.publish import publish_new
+target, i, go = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+while not go.exists():
+    time.sleep(0.001)
+try:
+    publish_new(target, "publisher %s\\n" % i)
+except FileExistsError:
+    sys.exit(3)
+"""
+
+
+def _spawn(script: str, *args) -> subprocess.Popen:
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([SRC, os.environ.get("PYTHONPATH", "")])}
+    return subprocess.Popen([sys.executable, "-c", script, *map(str, args)], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def test_atomic_write_concurrent_processes_never_tear(tmp_path):
+    import shutil
+
+    directory = _shared_dir(tmp_path, "atomic-write")
+    target, go = directory / "status.bin", directory / "go"
+    target.write_bytes(b"--" * (1 << 17))
+    valid = {(b"%02d" % i) * (1 << 17) for i in range(4)} | {target.read_bytes()}
+    procs = [_spawn(_WRITER, target, i, 150, go) for i in range(4)]
+    go.touch()
+    reads = torn = 0
+    while any(p.poll() is None for p in procs):
+        data = target.read_bytes()
+        reads += 1
+        torn += data not in valid
+    outs = [p.communicate(timeout=300) for p in procs]
+    assert [p.returncode for p in procs] == [0] * 4, outs
+    assert torn == 0 and reads > 0
+    assert target.read_bytes() in valid
+    assert _leftovers(directory) == []
+    if directory != tmp_path:
+        shutil.rmtree(directory)
+
+
+def test_publish_new_concurrent_processes_exactly_one_wins(tmp_path):
+    import shutil
+
+    directory = _shared_dir(tmp_path, "publish-new")
+    target, go = directory / "results.toml", directory / "go"
+    procs = [_spawn(_PUBLISHER, target, i, go) for i in range(6)]
+    go.touch()
+    outs = [p.communicate(timeout=300) for p in procs]
+    codes = [p.returncode for p in procs]
+    assert sorted(codes) == [0] + [3] * 5, outs
+    assert target.read_text() == f"publisher {codes.index(0)}\n"
+    assert _leftovers(directory) == []
+    if directory != tmp_path:
+        shutil.rmtree(directory)
+
+
+def test_failed_validation_copy_at_publication_leaves_claim_and_no_temp(project, monkeypatch):
+    from fvspec.stages import common
+
+    (run,) = project.plan("rotate")
+    real = os.replace
+
+    def fail_validation(src, dst):
+        if Path(dst) == run.paths.validation:
+            raise OSError("rename failed for validation.json")
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_validation)
+    with pytest.raises(OSError, match="validation.json"):
+        rotate.execute(run)
+    monkeypatch.undo()
+    assert not run.paths.validation.exists() and not run.is_published
+    assert _leftovers(run.paths.root) == []
+    assert common.publication_status(run)["state"] == "claimed-unpublished"
+    (first,) = run.attempts()
+    assert first["outcome"]["status"] == "failed"
+    with pytest.raises(PublicationConflict):
+        rotate.execute(run)  # the claim still holds; nothing is overwritten
+    common.release_claim(run, "attempt-001", writer_stopped="test: same process, raised")
+    outcome = rotate.execute(run)
+    assert outcome["status"] == "published" and outcome["attempt_id"] == "attempt-003"
+    assert json.loads(run.paths.validation.read_text())["attempt_id"] == "attempt-003"
+    assert rotate.validate_published(project.run(run.run_id))["passed"]
