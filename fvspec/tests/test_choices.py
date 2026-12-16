@@ -44,6 +44,12 @@ def _hand_written(root, name, choices, *, policy=True):
     return path
 
 
+def _changed(choice, change):
+    """A validated copy: ``model_copy(update=...)`` skips validation, which would leave
+    e.g. a raw dict in ``estimate`` and a Pydantic serializer warning on dump."""
+    return type(choice).model_validate({**choice.model_dump(), **change})
+
+
 def _good(root, row):
     return make_choice(Project(root), "pol", row["fit_id"], reviewer="t",
                        acknowledge=["central-boundary"], qualification="boundary reviewed")
@@ -69,7 +75,7 @@ def test_written_choices_carry_the_policy_and_resolve(reviewed):
 ])
 def test_hand_written_choice_is_checked_like_a_new_one(reviewed, change, match):
     root, row = _flagged(reviewed)
-    choice = _good(root, row).model_copy(update=change)
+    choice = _changed(_good(root, row), change)
     name = f"hand-{abs(hash(str(change))) % 10**8}"
     _hand_written(root, name, [choice])
     with pytest.raises(FvspecError, match=match):
@@ -85,15 +91,15 @@ def test_unset_rows_are_validated_against_scan_and_rotation(reviewed, change, ma
     root, _ = reviewed
     unset = make_unset_choice(Project(root), "pol", 1, reviewer="t", rationale="left open")
     name = f"unset-{abs(hash(str(change))) % 10**8}"
-    _hand_written(root, name, [unset.model_copy(update=change)])
+    _hand_written(root, name, [_changed(unset, change)])
     with pytest.raises(FvspecError, match=match):
         Project(root).choices(name)
 
 
 def test_legacy_file_still_resolves_and_reports_new_findings(reviewed):
     root, row = _flagged(reviewed)
-    legacy = _good(root, row).model_copy(
-        update={"acknowledged": ["central-boundary", "competing-minima"]})
+    legacy = _changed(_good(root, row),
+                      {"acknowledged": ["central-boundary", "competing-minima"]})
     _hand_written(root, "legacy", [legacy], policy=False)
     loaded = Project(root).choices("legacy")
     resolved = loaded["resolved"][row["observable"]]
@@ -107,7 +113,7 @@ def test_legacy_file_still_resolves_and_reports_new_findings(reviewed):
 
 def test_legacy_file_with_unacknowledged_original_flag_is_an_error(reviewed):
     root, row = _flagged(reviewed)
-    _hand_written(root, "legacy-bad", [_good(root, row).model_copy(update={"acknowledged": []})],
+    _hand_written(root, "legacy-bad", [_changed(_good(root, row), {"acknowledged": []})],
                   policy=False)
     with pytest.raises(InputIdentityError):
         Project(root).choices("legacy-bad")

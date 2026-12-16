@@ -1,6 +1,7 @@
 """Scan stage: fits of a published rotation, failure statuses, and reviewed choices."""
 
 import json
+import os
 import textwrap
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from test_run import cli
 from fvspec import Project
 from fvspec.choices import make_choice
 from fvspec.errors import ResolutionError, RunStateError, SelectionError
+from fvspec import identity
 from fvspec.identity import REVISION_ATTR, file_digest, stabilize_revision
 from fvspec.stages import rotate, scan
 
@@ -380,6 +382,37 @@ def test_stabilize_revision_is_content_derived(tmp_path):
     with h5py.File(tmp_path / "plain.hdf5", "w") as handle:
         handle["x"] = 1
     assert stabilize_revision(tmp_path / "plain.hdf5") is None
+
+
+def test_stabilize_revision_uses_a_private_temp_in_the_same_directory(tmp_path, monkeypatch):
+    path, _ = _revision_file(tmp_path / "a.hdf5", [0.3, 0.31])
+    path.chmod(0o644)
+    other = tmp_path / "a.hdf5.repack"  # e.g. another writer's fixed-name temp
+    other.write_bytes(b"not ours")
+    replaced = []
+    real_replace = identity.os.replace
+    monkeypatch.setattr(identity.os, "replace",
+                        lambda src, dst: (replaced.append((src, dst)), real_replace(src, dst)))
+    assert stabilize_revision(path) is not None
+    ((src, dst),) = replaced
+    assert os.path.dirname(src) == str(tmp_path) and dst == path and str(src) != str(other)
+    assert other.read_bytes() == b"not ours"
+    assert path.stat().st_mode & 0o777 == 0o644  # not mkstemp's 0600
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.hdf5", "a.hdf5.repack"]
+
+
+def test_stabilize_revision_removes_its_temp_on_failure(tmp_path, monkeypatch):
+    path, _ = _revision_file(tmp_path / "a.hdf5", [0.3, 0.31])
+    before = path.read_bytes()
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(identity, "file_digest", boom)
+    with pytest.raises(OSError, match="disk full"):
+        stabilize_revision(path)
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["a.hdf5"]
 
 
 def test_identical_scans_publish_identical_artifacts(rotated):

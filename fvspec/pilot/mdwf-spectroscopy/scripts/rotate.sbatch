@@ -2,6 +2,9 @@
 # MDWF a12m375 retained20 rotation through fvspec, plus a repeat run and the
 # section 8 Gate 2 comparison. Submit from the project root:
 #   sbatch --parsable [-p green] scripts/rotate.sbatch LABEL PROFILE
+# Partition: the #SBATCH default below is blue. Choose another without editing
+# the script: `sbatch -p green ...` or `SBATCH_PARTITION=green sbatch ...` (both
+# override #SBATCH directives; resource limits stay as written).
 #SBATCH --job-name=fvspec-rotate
 #SBATCH --partition=blue
 #SBATCH --ntasks=1

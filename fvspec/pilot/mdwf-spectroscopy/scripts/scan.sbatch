@@ -5,6 +5,9 @@
 #   sbatch --parsable [-p green] scripts/scan.sbatch ROTATION TAG PROFILE
 # Plans scans "TAG-early3" (three seeds, [5,14]) and "TAG-primary" (five
 # seeds, [3,14] and [5,14]); writes choices/TAG.toml.
+# Partition: the #SBATCH default below is blue. Choose another without editing
+# the script: `sbatch -p green ...` or `SBATCH_PARTITION=green sbatch ...` (both
+# override #SBATCH directives; resource limits stay as written).
 #SBATCH --job-name=fvspec-scan
 #SBATCH --partition=blue
 #SBATCH --ntasks=1

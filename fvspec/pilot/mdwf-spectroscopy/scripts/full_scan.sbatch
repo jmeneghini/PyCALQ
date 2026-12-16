@@ -7,6 +7,9 @@
 # specs/a12m375-retained20.toml). "primary" publishes "full-primary", imports the
 # archived selection as choices/full.toml (+ full-ambiguity.toml), exports
 # exports/full-spectrum/, then runs the gate and the read-only kbfit load check.
+# Partition: the #SBATCH default below is blue. Choose another without editing
+# the script: `sbatch -p green ...` or `SBATCH_PARTITION=green sbatch ...` (both
+# override #SBATCH directives; resource limits stay as written).
 #SBATCH --job-name=fvspec-full
 #SBATCH --partition=blue
 #SBATCH --ntasks=1

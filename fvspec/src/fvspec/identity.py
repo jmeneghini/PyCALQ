@@ -62,6 +62,7 @@ def stabilize_revision(path: str | Path) -> str | None:
     identical writes now give identical bytes. Returns None, leaving the file
     untouched, when it carries no such attribute.
     """
+    import tempfile
     import uuid
 
     import h5py
@@ -70,18 +71,28 @@ def stabilize_revision(path: str | Path) -> str | None:
     with h5py.File(path, "r") as src:
         if REVISION_ATTR not in src.attrs:
             return None
-        tmp = path.with_name(path.name + ".repack")
-        with h5py.File(tmp, "w") as dst:
+    # A private, unique temp on the destination filesystem: concurrent repacks of
+    # one path never share a file, os.replace stays atomic, and a failure leaves
+    # the original untouched with no temp behind.
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".repack")
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        with h5py.File(path, "r") as src, h5py.File(tmp, "w") as dst:
             for name in src.attrs:
                 dtype = src.attrs.get_id(name).dtype
                 value = _REVISION_PLACEHOLDER if name == REVISION_ATTR else src.attrs[name]
                 dst.attrs.create(name, value, dtype=dtype)
             for name in src:
                 src.copy(src[name], dst, name=name)
-    new = str(uuid.UUID(hex=file_digest(tmp).removeprefix(PREFIX)[:32]))
-    with h5py.File(tmp, "a") as handle:
-        handle.attrs.modify(REVISION_ATTR, new)
-    os.replace(tmp, path)
+        new = str(uuid.UUID(hex=file_digest(tmp).removeprefix(PREFIX)[:32]))
+        with h5py.File(tmp, "a") as handle:
+            handle.attrs.modify(REVISION_ATTR, new)
+        os.chmod(tmp, path.stat().st_mode & 0o7777)  # mkstemp creates 0600
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return new
 
 

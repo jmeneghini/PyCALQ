@@ -206,3 +206,58 @@ def test_plan_freezes_records(project):
     assert (p.source / "specs" / "rotate.toml").read_text() == project.paths.spec("rotate").read_text()
     assert m["code"]["fvspec"]["commit"] and m["code"]["slat"]["module_path"]
     assert not run.is_published and run.attempts() == []
+
+
+# -- project init -----------------------------------------------------------------------
+
+
+def _init(root, *extra):
+    from fvspec.cli import main
+
+    return main(["project", "init", str(root), "--name", "demo", *extra])
+
+
+def test_project_init_creates_a_discoverable_project(tmp_path):
+    root = tmp_path / "new"
+    assert _init(root, "--description", "d") == 0
+    assert Project.discover(root).root == root.resolve()
+    assert sorted(p.name for p in root.iterdir() if p.is_file()) == ["project.toml"]
+
+
+def test_project_init_refuses_an_existing_project(tmp_path):
+    root = tmp_path / "new"
+    assert _init(root) == 0
+    before = (root / "project.toml").read_bytes()
+    assert _init(root) == 2
+    assert (root / "project.toml").read_bytes() == before
+
+
+def test_project_init_never_overwrites_a_concurrent_creator(tmp_path, monkeypatch):
+    """Another init creating project.toml after the existence check is not clobbered."""
+    import slat.toml_config
+
+    root = tmp_path / "new"
+    real = slat.toml_config.dump_toml
+
+    def racing_dump(doc):
+        (root / "project.toml").write_text("# the other writer's project\n")
+        return real(doc)
+
+    monkeypatch.setattr(slat.toml_config, "dump_toml", racing_dump)
+    assert _init(root) == 2
+    assert (root / "project.toml").read_text() == "# the other writer's project\n"
+    assert sorted(p.name for p in root.iterdir() if p.is_file()) == ["project.toml"]
+
+
+def test_project_init_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
+    import os
+
+    root = tmp_path / "new"
+
+    def failing_link(src, dst):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(os, "link", failing_link)
+    with pytest.raises(OSError, match="no space"):
+        _init(root)
+    assert not any(p.is_file() for p in root.iterdir())
