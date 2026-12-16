@@ -817,3 +817,177 @@ export path and its checks are ready: an MDWF request needs these, plus a
 reference mass in the requested unit. The checks would then report a missing
 reference or support in `level_selection`/`normalization` rather than writing
 a file. `gates/kbfit-load-full.json` remains the historical load-only result.
+
+## Plan step 6, part 1: saved-results review app (2026-12-16)
+
+Branch `claude/fvspec-review-app-2e7aff` (from `8ce5879`, local only, not pushed).
+This pass works over **published results only**: no fits are run from the app.
+`SS_SRC` = slat `9754e49` (`slat-atomic-replace-0e9389`, clean) for every job;
+`lqcd-ernest` unchanged (Dash 4.4.1, Plotly 7.1.0 were already there).
+
+| Commit | Behavior |
+|---|---|
+| `7341764` | Failing tests first (`tests/test_review.py`). Green job **1934842**: collection error, `No module named 'fvspec.review'`. |
+| `8db4bc2` | `fvspec.review`: pure loaders (no Dash) and the one new CLI subcommand `fvspec review`. |
+| `c99c36d` | `fvspec.app`: the Dash app; `app = ["dash>=2.9", "plotly>=5"]` optional extra. |
+| `8a43f1b` | One rotated-file index per artifact digest (the MDWF index build is ~9.7 s, each diagonal after it <1 s; green srun 1934863), plus an HTTP wiring test. |
+
+`cli.py` gained only `cmd_review` and its parser block.
+
+### What was added
+
+- **Identities.** A fit key is `(scan_run, scan_index_sha256, fit_id)`: an exact run ID
+  and the published index digest. A spectrum point's key adds the rotation artifact digest,
+  pivot ID and typed observable. A stale index pin or a non-exact run ID is refused.
+- **`Review(project)` loaders** (`src/fvspec/review.py`):
+  - `evidence(key)`: rotation run, artifact digest, pivot, file and group; observable;
+    model, params, exact times; settings fingerprint, covariance policy and whitening;
+    normalization; status, category and reason; central fit (χ²/dof, Q, seeds, competing
+    seeds, boundary hits); replica status; parameters and derived values; diagnostics.
+    Also the HDF5 parameter and record files with digests and group, and the stored fit
+    record (only that group's attribute is read). Plus reuse origin and reuse check,
+    ambiguity flags, and every choices file that pins this fit (with whether its index pin
+    still matches).
+  - `diagonal(rotation, observable)`: reads one rotated diagonal and returns the correlator
+    and the forward effective energy from `sigmondsamplings.correlators.effective_energy`
+    with `on_fail="nan"`. Failed times are listed. The convention is reported:
+    log C(t)/C(t+1), drawn at t+½, with T. `slat.correlators` does not re-export
+    `effective_energy`, so this one import uses `sigmondsamplings` directly.
+  - `fit_curve(evidence, diagonal)`: the central model scaled by the recorded
+    normalization, its effective energy, and the residuals (C−model)/σ_C.
+  - `spectrum("export:RUN" | "choices:NAME")`, `sources()` (with ensemble and channel),
+    `scan_grid(scan, level, model)`, `window_state(grid, tmin, tmax, choices=NAME)`.
+    The window state snaps to the rotation's time coordinates and reports tested or
+    untested; complete, central-only or failed; and chosen, provisional, unset or
+    another window.
+  - `stability(compare_run)`: the published comparison view, plus the raw matching,
+    missing reasons and fit keys of both sides.
+  - `save_choice(name, …, base=NAME)`: `make_choice`/`make_unset_choice` +
+    `write_choices`, the same policy as `fvspec choose`. It writes a **new** file holding
+    the base file's other choices, each re-validated under the current policy, plus this
+    one. An existing name is refused and nothing is overwritten. The return value is the
+    choice as `load_choices` resolves it from the written file.
+  - Caching: a bounded LRU keyed only by artifact digest and selector (scan index,
+    fit record, diagonal, rotated-file index, comparison, choices files). Each artifact's
+    digest is verified on first read per process. No tab or selection state is held on the
+    server.
+- **CLI.** `fvspec review SCAN FIT_ID` prints the evidence as JSON. `fvspec review
+  --spectrum SOURCE` prints a spectrum's points. `fvspec review --serve [--port N]` runs the
+  app on 127.0.0.1; a non-loopback host is refused.
+- **App** (`src/fvspec/app.py`). Every callback is a method of `Callbacks`, called as a
+  plain function in the tests.
+  - Spectrum with ensemble/channel, baseline and overlay selectors, order by energy or
+    ROT, and a status filter. Each point's customdata is its immutable key, so a click
+    after reordering or filtering opens the same typed key.
+  - "Fit evidence": effective energy with the window, model curve and E ± error band,
+    masked-sample markers, residuals, and the full evidence record. If the diagonal is
+    missing, the other panels still work.
+  - "Choose t_min and t_max": a two-handle `RangeSlider` with `step=None` and marks at
+    the actual times, editable endpoints, and a t_min × t_max grid of complete,
+    central-only, failed and untested windows (flagged cells outlined). A click on a
+    tested cell sets both endpoints and opens that exact fit record. The panel shows the
+    chosen, provisional or other-window state against a choices file. "Save choice" offers
+    chosen, provisional or unset, acknowledgement checkboxes and a qualification, and
+    always writes a new file.
+  - "Vary the GEVP and compare spectra": the baseline against each candidate pivot.
+    Matched levels are joined; ambiguous matches are drawn dashed red; missing
+    counterparts and failed pivots are shown. The table lists overlap², ambiguity,
+    window, both energies, z and flags.
+  - Tab-local `dcc.Store(storage_type="memory")` holds the selection, spectrum, detail,
+    grid and window. Each selection carries a tab-local token (sequence number and fit
+    ID). Details and grids are tagged with it, and any consumer drops a detail whose token
+    is not the tab's current one, so a late response never replaces a newer selection.
+
+Not done (later parts of step 6): on-demand fits and pivots (**Run fit**, **Run pivot**),
+the overlap-factor panel, subspace views beyond the listed cos², saved `reviews/<id>/`
+views and the read-only HTML export.
+
+### Tests
+
+| Check (green) | Job | Result |
+|---|---|---|
+| `tests/test_review.py` before implementation | 1934842 | collection error (expected) |
+| `tests/test_review.py` at `c99c36d` | 1934852 | 22 passed |
+| `tests/test_review.py` at `8a43f1b`'s tree | 1934872 | 23 passed |
+| Full suite at `c99c36d`, two shards (`scripts/test.sbatch -p green`) | 1934857 | 41 + 95 = 136 passed |
+| Full suite at `8a43f1b`, two shards | 1934876 | 41 + 96 = 137 passed |
+
+The review tests use the `test_compare` stability fixture, plus an export of `base` and a
+scan whose fits are all flagged. They cover:
+
+- loaders: every export point resolves to its evidence; the CLI `choice show` and
+  `fvspec review` give the same record; stale or inexact keys are refused; only the
+  needed group is read; the cache is bounded;
+- snapping and saved-vs-untested, chosen-vs-provisional-vs-unset states;
+- the stability view, including the failed (alarm) candidate;
+- loader and app saves that `fvspec choice show` resolves to the same row, fit record
+  and estimate. A flagged fit is refused without acknowledgement or with a blank
+  qualification. An untested window cannot be saved, and an existing name is never
+  overwritten;
+- stale responses, including a re-click of the same point; two tabs with interleaved
+  loads; a click after reorder or filter; grid clicks; a missing diagonal;
+- refusal of a non-loopback host; the real Dash server through Flask's test client
+  (layout, 12 callbacks, two callback POSTs).
+
+Job logs: `~/code/lqcd/worktrees/logs/fvspec-review-tests-<job>.out`,
+`fvspec-tests-<job>.out`. Scripts: `~/code/lqcd/worktrees/fvspec-review-app/`.
+
+### Smoke run on the MDWF project
+
+`P=/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/fvspec-spectroscopy`,
+script `~/code/lqcd/worktrees/fvspec-review-app/smoke.py` (`smoke.sbatch`, green, 1 CPU,
+8G), reports `smoke-<job>.json` next to it.
+
+- **Job 1934858** (`c99c36d`, with `--save`): 28/28 checks passed.
+  - `choices:full`: 10 points, ROT 5–8 unselected, nothing review-required. The export
+    `full-spectrum` has the same point keys; display order 1, 0, 2, 4, 3, 9–13.
+  - Every chosen level resolves to its evidence. Estimate, fit record, rotation digest
+    and times all agree, and `full` pins it with a matching index digest. The fit curve
+    and diagonal load, and the window state equals the file's status. ROT 5 reads as
+    unset.
+  - `rot12-forward2-6-12`: complete, flagged `competing-minima` (seeds 2–4; seed
+    energies 0.2006 and 1.2293). It is pinned by `full-ambiguity`, provisional with the
+    acknowledgement. In `full`'s view its window state is "other-window (chosen)", since
+    `full` chooses `[4,12]`. The ROT 12 forward2 grid has 8 complete and 2 central-only
+    cells.
+  - `s5-stability`: six candidates. (8,4,4) has no ambiguity. (9,4,4) is ambiguous at
+    4, 9–13. (10,5,5) and (10,5,4) are ambiguous at 1–4 and 9–12 and miss ROT 13.
+    (12,6,6) and (12,6,4) failed.
+  - App callbacks: a click on ROT 0 opens `rot0-forward2-5-14`. Slider [4.6, 14.2]
+    snaps to [5, 14] in state "chosen". The stability table has 42 rows.
+  - **Save test:** wrote `choices/review-app-smoketest-20261216.toml`, a new file and
+    the only write into `P`: ROT 0 `[5,14]` from `full-primary`, provisional, reviewer
+    "fvspec review-app smoke test (Claude)". `fvspec choice show` resolves the same fit
+    record and estimate (0.501993658431556 ± 0.005709672134569708). It is safe to delete;
+    nothing references it.
+- **Job 1934875** (`8a43f1b`, read-only): 27/27 checks passed. Ten levels with evidence
+  and diagonals took 12.0 s (100 s before the index cache); stability 0.3 s. The
+  project fingerprint (paths, sizes and mtimes outside `logs/`) was identical before and
+  after.
+- Masked effective-energy times are real: for example, t=0 on most levels and later
+  noisy times. They are listed in each level's `eff_failed_times`.
+
+**Live serve check** (srun 1934878, green): `python -m fvspec --project "$P" review
+--serve --port <random>` answered 200 on `/` and `/_dash-layout`, registered 12
+callbacks, listened only on 127.0.0.1, and was stopped.
+
+### Opening the app
+
+```bash
+# on the login node: read-only, about 10 s of CPU per rotation index, then light
+source ~/miniconda3/etc/profile.d/conda.sh && conda activate lqcd-ernest
+export PYTHONPATH=$SS_SRC:$HOME/code/lqcd/PyCALQ/.claude/worktrees/fvspec-review-app-2e7aff/fvspec/src
+python -m fvspec --project "$P" review --serve --port 8050
+```
+
+The server binds to 127.0.0.1 only. From a laptop, tunnel to the login node with
+`ssh -N -L 8050:127.0.0.1:8050 jmeneghini@ernest.phys.cmu.edu`, then open
+http://localhost:8050. Stop the server with Ctrl-C. A loopback server on a compute node
+cannot be reached without SSH to that node, which the site guidance rules out. The first diagonal of a rotation takes about 10 s (index build);
+later ones are fast.
+
+### Next
+
+- Decide whether to keep `choices/review-app-smoketest-20261216.toml` in `P`.
+- Step 6 part 2: on-demand **Run fit** / **Run pivot** through the existing plan, run and
+  Slurm path, then the overlap panel and saved review views.

@@ -269,6 +269,25 @@ def cmd_stability(args) -> int:
     return 0
 
 
+def cmd_review(args) -> int:
+    from .review import Review
+
+    project = _project(args)
+    if args.serve:
+        from .app import serve
+
+        serve(project, port=args.port)
+        return 0
+    review = Review(project)
+    if args.spectrum:
+        _emit(review.spectrum(args.spectrum), True)
+    elif args.target and args.fit_id:
+        _emit(review.evidence(review.fit_key(args.target, args.fit_id)), True)
+    else:
+        raise FvspecError("give SCAN FIT_ID, --spectrum SOURCE or --serve")
+    return 0
+
+
 def cmd_runs(args) -> int:
     rows = []
     for run in _project(args).runs():
@@ -387,6 +406,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("stability", help="review a published stability comparison")
     p.add_argument("run", help="compare run ID, unique prefix or label")
     p.set_defaults(func=cmd_stability)
+
+    p = sub.add_parser("review", help="saved-results review: a fit's evidence, a spectrum's "
+                                     "points, or the browser app (--serve; needs Dash)")
+    p.add_argument("target", nargs="?", help="published scan run (ID, label or prefix)")
+    p.add_argument("fit_id", nargs="?")
+    p.add_argument("--spectrum", metavar="SOURCE", help="export:RUN or choices:NAME")
+    p.add_argument("--serve", action="store_true", help="run the review app on 127.0.0.1")
+    p.add_argument("--port", type=int, default=8050)
+    p.set_defaults(func=cmd_review)
 
     p = sub.add_parser("runs", help="list runs")
     p.set_defaults(func=cmd_runs)
