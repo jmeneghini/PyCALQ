@@ -563,3 +563,34 @@ in-memory `FitResult` at write time and reloads it with `FitResult.from_hdf5`
 from the published fit-parameters and fit-records files. On the combined tree
 `n_fits`, `n_failed`, the failure map (`{5}`) and per-replica success agree;
 the library's own direct/file/both cases in `test_fitting_driver.py` pass too.
+
+## Plan step 5: stability diagnostics (in progress, 2026-12-16)
+
+Branch `claude/fvspec-step5-stability-576c3a`; runs from the detached checkout
+`~/code/lqcd/worktrees/fvspec-step5-run` (`382ace9`), `SS_SRC` combined tree `6a238c2`,
+project `P` with fresh `s5-*` labels (new files only; `choices/full.toml` digest
+recorded before any run in `gates/s5-choices-full.sha256`).
+
+Added: `fvspec.stability` (matching, subspaces, paired differences, review flags),
+the `compare` stage (`plan configs/compare/NAME.toml --through compare`) and
+`fvspec stability RUN`; pilot specs, `two-exp-unscreened` preset,
+`scripts/stability.sbatch` (phases rotate-a/rotate-b/match/fits/compare),
+`scripts/make_stability_fit_specs.py`, `scripts/check_stability_gate.py`.
+Fixture suite: green job 1934398, 41 + 45 passed (failing-first: 1934380).
+
+| Job (green, 1 CPU, 8G) | Result |
+|---|---|
+| 1934410 rotate-a | `s5-td8-tn4`, `s5-td9-tn4`, `s5-td10-tn5` published, validated; 6:31, MaxRSS 527 MB |
+| 1934411 rotate-b | `s5-td10-tn4` published; `s5-td12-tn6` and `s5-td12-tn4` fail on the unchanged alarm with eigenvalues −0.0421638 and −0.0401661 (archive values); 5:52 |
+| 1934429 match | `s5-matching` published: ranks 14/14/13/13, ROT 13 missing at both td10, td9 ROT 3 overlap 0.9606 not ambiguous, td10 ROT 3→5 at 0.3454 ambiguous |
+| 1934434 fits | submitted: candidate refits on matched levels + `s5-tmax-ext` |
+
+**Remaining:** check 1934434; commit the generated `specs/a12m375-retained20-fits-*.toml`
+back into the pilot; run `stability.sbatch compare` (s5-stability, gate
+`gates/stability-s5.json`, `--perturb` negative control must exit 1); record the gate
+report here. Plan-vs-archive flags to report (not resolved): ROT 3 ambiguous only at
+td10; archive stores squared cosines, not angles; two td12 alarm failures; ROT 4's
+68/71 comes from `scan.json`; README ROT 12 td9 error typo. Also: fvspec's pivot ID
+differs from the archive's `cc17770d…` (different identity scheme; Gate 2 is the
+equivalence evidence), and (8,4,4) refits of reused baseline rows are judged only by
+the archived reuse rule, other differences reported.

@@ -1,0 +1,54 @@
+# Plan step 5: full stability comparison (matching, refits, paired differences, windows).
+# Baseline: the rotation and scan that choices/full.toml pins (retained20-r1,
+# full-primary). Matching reproduces fit_scans/scripts/pivots.py: common C(4)
+# metric, one-to-one maximum total overlap, ambiguous when overlap^2 < 0.8 or
+# best - second best < 0.2. The candidate scans are then planned on the matched
+# levels (specs/a12m375-retained20-fits-*.toml) and compared in s5-stability.
+schema_version = 1
+name = "s5-stability"
+description = "retained20 pivot matching at (td,t0,tN) = (8,4,4), (9,4,4), (10,5,5), (10,5,4), (12,6,6), (12,6,4)"
+choices = "full"
+subspaces = [[0, 1], [2, 3, 4], [9, 10, 11, 12, 13]]
+
+[matching]
+method = "common-metric-overlap"
+metric_time = 4
+assignment = "max-total-overlap"
+ambiguous_overlap_below = 0.8
+ambiguous_gap_below = 0.2
+
+[review]
+min_Q = 0.05
+paired_z = 2.0
+
+[windows]
+model = "forward2"
+endpoint_scans = ["s5-tmax-ext"]
+
+[[candidates]]
+rotation = "s5-td8-tn4"
+scan = "s5-fits-td8-tn4"
+role = "repeat of the baseline pivot"
+
+[[candidates]]
+rotation = "s5-td9-tn4"
+scan = "s5-fits-td9-tn4"
+role = "primary sequence td=9"
+
+[[candidates]]
+rotation = "s5-td10-tn5"
+scan = "s5-fits-td10-tn5"
+role = "primary sequence td=10"
+
+[[candidates]]
+rotation = "s5-td10-tn4"
+scan = "s5-fits-td10-tn4"
+role = "fixed-tN=4 normalization control at td=10"
+
+[[candidates]]
+rotation = "s5-td12-tn6"
+role = "td=12, t0=6, tN=6"
+
+[[candidates]]
+rotation = "s5-td12-tn4"
+role = "td=12 fixed-tN=4 control"
