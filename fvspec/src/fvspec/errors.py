@@ -31,6 +31,10 @@ class InputIdentityError(ResolutionError):
     """An input's content, group, order or metadata differs from its pinned identity."""
 
 
+class FrozenRunChanged(InputIdentityError):
+    """A frozen run's config, input records, inputs or dependencies changed after planning."""
+
+
 class RunStateError(FvspecError):
     """A run directory is incomplete, already published, or otherwise not usable."""
 
@@ -41,3 +45,7 @@ class PublicationConflict(RunStateError):
 
 class ValidationFailed(FvspecError):
     """An attempt's artifacts did not pass validation; nothing was published."""
+
+
+class ImplementationChanged(RunStateError):
+    """The executing fvspec/slat implementation differs from the one the run was planned with."""

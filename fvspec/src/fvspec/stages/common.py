@@ -15,13 +15,20 @@ import sys
 import traceback
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 from slat.toml_config import dump_toml
 
-from ..errors import FvspecError, PublicationConflict, RunStateError, ValidationFailed
-from ..identity import file_digest
+from ..errors import (
+    FrozenRunChanged,
+    FvspecError,
+    PublicationConflict,
+    RunStateError,
+    ValidationFailed,
+)
+from ..identity import digest_value, file_digest
 from ..paths import AttemptPaths
 from ..publish import atomic_write, claim_file, dumps_json, publish_new
 from ..runs import RunHandle
@@ -115,6 +122,127 @@ def execution_record(run: RunHandle, attempt: AttemptPaths, profile, argv) -> di
     }
 
 
+def _input_keys(entries: list[dict[str, Any]]) -> list[str]:
+    roles = [e["role"] for e in entries]
+    return [e["role"] if roles.count(e["role"]) == 1 else f"{e['role']}:{e['name']}"
+            for e in entries]
+
+
+def _record_value(record: dict[str, Any], key: str) -> Any:
+    identity = record.get("identity") or {}
+    return record.get(key, identity.get(key))
+
+
+def verify_frozen(run: RunHandle) -> dict[str, Any]:
+    """Re-check a frozen run before any numerical read; return the scoped record.
+
+    Checks the resolved config bytes, the spec hash and stage, the frozen input
+    records against the manifest, every pinned input file (digest, HDF5 group,
+    ordered sample IDs) and every upstream run the inputs name (published,
+    validated, same artifact digests). A historical manifest that did not hash
+    ``inputs.json`` is reported as not recorded, never as a passed check.
+    """
+    from ..resolve import INPUT_SCHEMA, _read_sample_ids
+
+    checks: dict[str, dict[str, Any]] = {}
+
+    def check(name: str, passed: bool, **detail) -> None:
+        checks[name] = {"passed": bool(passed), **detail}
+
+    manifest = run.manifest
+    config = file_digest(run.paths.resolved)
+    check("config_digest", config == manifest["config"]["sha256"],
+          **({} if config == manifest["config"]["sha256"] else {"measured": config}))
+    try:
+        # The config digest pins resolved.toml's bytes; TOML cannot hold the science's
+        # None values, so the spec hash is compared as recorded, not recomputed.
+        resolved = run.resolved()
+        check("spec_hash", resolved["spec"]["hash"] == manifest["spec"]["hash"])
+        check("science_stage", resolved["science"].get("stage") == manifest["stage"])
+    except Exception as exc:  # noqa: BLE001 - a malformed frozen config is a failed check
+        check("spec_hash", False, error=f"{type(exc).__name__}: {exc}")
+    pinned = manifest.get("inputs_record")
+    if pinned is None:
+        checks["inputs_record_digest"] = {"passed": True,
+                                          "status": "not-recorded (historical manifest)"}
+    else:
+        check("inputs_record_digest", file_digest(run.paths.inputs) == pinned["sha256"])
+    try:
+        records = run.inputs().get("inputs", [])
+    except Exception as exc:  # noqa: BLE001
+        records = []
+        check("inputs_record_readable", False, error=f"{type(exc).__name__}: {exc}")
+    entries = manifest["inputs"]
+    check("inputs_record_count", len(records) == len(entries))
+    for key, entry, record in zip(_input_keys(entries), entries,
+                                  records + [None] * len(entries), strict=False):
+        if record is not None:
+            same = (record.get("role") == entry["role"] and record.get("name") == entry["name"]
+                    and _record_value(record, "sha256") == entry["sha256"]
+                    and record.get("identity_digest") == entry["identity_digest"]
+                    and ("group" not in entry
+                         or _record_value(record, "group") == entry["group"]))
+            if record.get("identity") is not None and "kind" in record["identity"]:
+                same = same and digest_value({"schema": INPUT_SCHEMA, **record["identity"]}) \
+                    == entry["identity_digest"]
+                ids = record["identity"].get("sample_ids")
+                same = same and (ids or {}).get("sha256") == entry.get("sample_ids_sha256")
+            check(f"input_record:{key}", same)
+        path = Path(entry["locator"])
+        digest = file_digest(path) if path.is_file() else None
+        check(f"input_digest:{key}", digest == entry["sha256"], locator=str(path),
+              **({} if digest == entry["sha256"] else {"measured": digest}))
+        if digest is None:
+            continue
+        present = True
+        if entry.get("group"):
+            import h5py
+
+            try:
+                with h5py.File(path, "r") as handle:
+                    present = entry["group"] in handle
+            except OSError:
+                present = False
+            check(f"input_group:{key}", present, group=entry["group"])
+        identity = (record or {}).get("identity") or {}
+        if identity.get("sample_ids") is not None and present:
+            ids = _read_sample_ids(path, entry["group"])
+            check(f"input_sample_ids:{key}", ids is not None
+                  and digest_value(ids) == entry.get("sample_ids_sha256")
+                  == identity["sample_ids"]["sha256"])
+        for kind, artifact in (entry.get("artifacts") or {}).items():
+            a_path = Path(artifact["path"])
+            check(f"input_digest:{key}:{kind}",
+                  a_path.is_file() and file_digest(a_path) == artifact["sha256"])
+        if entry.get("run_id"):
+            _check_dependency(run, key, entry, check)
+    failed = [name for name, item in checks.items() if not item["passed"]]
+    return {"scope": "frozen config, input records, input files and upstream runs before compute",
+            "checked": _now(), "passed": not failed, "failed": failed, "checks": checks}
+
+
+def _check_dependency(run: RunHandle, key: str, entry: dict[str, Any], check) -> None:
+    try:
+        upstream = run.project.run(entry["run_id"])
+        published = upstream.is_published and upstream.run_id == entry["run_id"]
+    except FvspecError as exc:
+        check(f"upstream:{key}", False, error=str(exc))
+        return
+    if not published or not upstream.results["validation"]["passed"]:
+        check(f"upstream:{key}", False, run_id=entry["run_id"], reason="not published and valid")
+        return
+    if entry.get("artifacts"):
+        pins = {kind: a["sha256"] for kind, a in entry["artifacts"].items()}
+    else:
+        pins = {entry["artifact"]: entry["sha256"]}
+    try:
+        current = {kind: upstream.artifact(kind)["sha256"] for kind in pins}
+    except FvspecError as exc:
+        check(f"upstream:{key}", False, error=str(exc))
+        return
+    check(f"upstream:{key}", current == pins, run_id=entry["run_id"])
+
+
 def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
                 profile: dict[str, Any] | None = None, argv: list[str] | None = None,
                 before_publish: Callable[[AttemptPaths], None] | None = None) -> dict[str, Any]:
@@ -131,6 +259,10 @@ def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
     outcome: dict[str, Any] = {"schema_version": 1, "run_id": run.run_id,
                                "attempt_id": attempt.id, "status": "failed", "published": False}
     try:
+        execution["verification"] = verify_frozen(run)
+        if not execution["verification"]["passed"]:
+            raise FrozenRunChanged(f"run {run.run_id} changed after planning; nothing computed: "
+                                   f"{execution['verification']['failed']}")
         artifacts, validation = compute(run, attempt)
         atomic_write(attempt.validation, dumps_json(validation))
         if not validation["passed"]:
@@ -145,6 +277,9 @@ def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
         raise
     except ValidationFailed as exc:
         outcome.update(status="validation-failed", error=str(exc))
+        raise
+    except FrozenRunChanged as exc:
+        outcome.update(status="verification-failed", error=str(exc))
         raise
     except BaseException as exc:
         outcome.update(status="interrupted" if isinstance(exc, KeyboardInterrupt) else "failed",

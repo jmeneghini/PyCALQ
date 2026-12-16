@@ -19,6 +19,8 @@ from slat.toml_config import dump_toml
 from .errors import FvspecError
 from .identity import (
     code_identity,
+    code_summary,
+    file_digest,
     digest_bytes,
     environment_identity,
     strip_private,
@@ -55,17 +57,6 @@ def _snapshot_sources(project, resolved, source_dir: Path) -> dict[str, str]:
         dest.write_bytes(data)
         digests[rel] = digest_bytes(data)
     return digests
-
-
-def _code_summary(code: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {"python": code["python"]}
-    for label in ("fvspec", "slat"):
-        git = code[label]["git"] or {}
-        out[label] = {"module_path": code[label]["module_path"], "commit": git.get("commit", ""),
-                      "branch": git.get("branch", ""), "dirty": bool(git.get("dirty")),
-                      **({"diff_sha256": git["diff_sha256"]} if git.get("diff_sha256") else {})}
-    out["packages"] = {k: v for k, v in code["packages"].items() if v is not None}
-    return out
 
 
 def freeze(project, resolved, *, label: str | None = None,
@@ -116,8 +107,9 @@ def freeze(project, resolved, *, label: str | None = None,
                  "hash": resolved.spec_hash},
         "config": {"file": "resolved.toml", "sha256": digest_bytes(resolved_text.encode())},
         **resolved.manifest_extra(),
+        "inputs_record": {"file": "inputs.json", "sha256": file_digest(run_paths.inputs)},
         "inputs": resolved.manifest_inputs(),
-        "code": _code_summary(code),
+        "code": code_summary(code),
         "environment": {"file": "environment.json",
                         "sha256": digest_bytes(run_paths.environment.read_bytes())},
         "sources": sources,

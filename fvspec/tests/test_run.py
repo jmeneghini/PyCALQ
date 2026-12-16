@@ -120,8 +120,8 @@ def test_input_changed_after_plan_fails_before_compute(project, project_root):
 
     (run,) = project.plan("rotate")
     write_bins(project_root / "data" / "bins.hdf5", matrix=bins_matrix(seed=9))
-    with pytest.raises(InputIdentityError, match="differs from frozen"):
+    with pytest.raises(InputIdentityError, match="input_digest:correlators"):
         rotate.execute(run)
     (attempt,) = run.attempts()
-    assert attempt["outcome"]["status"] == "failed" and not run.is_published
+    assert attempt["outcome"]["status"] == "verification-failed" and not run.is_published
     assert not any(run.paths.attempt("attempt-001").artifacts.iterdir())

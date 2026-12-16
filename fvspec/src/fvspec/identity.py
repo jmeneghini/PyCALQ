@@ -149,6 +149,18 @@ def code_identity() -> dict[str, Any]:
     return code
 
 
+def code_summary(code: dict[str, Any]) -> dict[str, Any]:
+    """The recorded implementation identity of :func:`code_identity` (manifest ``code``)."""
+    out: dict[str, Any] = {"python": code["python"]}
+    for label in ("fvspec", "slat"):
+        git = code[label]["git"] or {}
+        out[label] = {"module_path": code[label]["module_path"], "commit": git.get("commit", ""),
+                      "branch": git.get("branch", ""), "dirty": bool(git.get("dirty")),
+                      **({"diff_sha256": git["diff_sha256"]} if git.get("diff_sha256") else {})}
+    out["packages"] = {k: v for k, v in code["packages"].items() if v is not None}
+    return out
+
+
 def strip_private(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: strip_private(v) for k, v in value.items() if not k.startswith("_")}
