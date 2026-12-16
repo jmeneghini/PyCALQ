@@ -35,7 +35,7 @@ from typing import Any
 import numpy as np
 
 from ..errors import InputIdentityError
-from ..identity import digest_value, file_digest
+from ..identity import digest_value, file_digest, stabilize_revision
 from ..paths import AttemptPaths
 from ..runs import RunHandle
 from .common import _Checks, _clean, _now, finish_report, run_attempt, validate_common
@@ -460,6 +460,11 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
             rows.append(row)
             if extra is not None:
                 arrays[row["fit_id"]] = extra
+    # Writers stamp a random revision ID; make it content-derived so identical
+    # scans publish byte-identical HDF5 (validation below reads the final bytes).
+    for file in (params_file, records_file):
+        if file.exists():
+            stabilize_revision(file)
     defaults = algorithm_settings(preset["minimizer"]["algorithm"])
     index_doc = {
         "schema": INDEX_SCHEMA, "run_id": run.run_id, "created": _now(),

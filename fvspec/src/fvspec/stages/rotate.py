@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 
 from ..errors import InputIdentityError
-from ..identity import code_identity, digest_value, file_digest, strip_private
+from ..identity import code_identity, digest_value, file_digest, stabilize_revision, strip_private
 from ..paths import AttemptPaths
 from ..runs import RunHandle
 from .common import (
@@ -162,6 +162,9 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
     if rotated_bins is not None:
         bins_file = art / "rotated_bins.hdf5"
         rotated_bins.write(bins_file, group="rotated", upper_triangle_only=rot["upper_triangle_only"])
+    for file in (rotated_file, bins_file):
+        if file is not None:
+            stabilize_revision(file)  # content-derived, not per-run, revision ID
     summary_file = art / "pivot_summary.json"
     summary_file.write_text(json.dumps(_clean(pivot.summary()), indent=2) + "\n")
     order_file = art / "replicas.json"

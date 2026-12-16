@@ -13,6 +13,7 @@ from test_run import cli
 from fvspec import Project
 from fvspec.choices import make_choice
 from fvspec.errors import ResolutionError, RunStateError, SelectionError
+from fvspec.identity import REVISION_ATTR, file_digest, stabilize_revision
 from fvspec.stages import rotate, scan
 
 PRESET = """\
@@ -344,3 +345,66 @@ def test_ambiguous_fit_needs_acknowledgement_and_export(rotated, capsys):
     assert code == 0 and report["passed"]
     code, _ = cli(root, "export", "ambig-review", "--label", "spec1", capsys=capsys)
     assert code == 2
+
+
+def _revision_file(path, values):
+    """A file written like SigmondWriter appends: a new random uuid4 revision per write."""
+    import uuid
+
+    stamps = []
+    for group in ("fit-a", "fit-b"):
+        with h5py.File(path, "a") as handle:
+            stamps.append(str(uuid.uuid4()))
+            handle.attrs[REVISION_ATTR] = stamps[-1]
+            handle.create_dataset(f"{group}/Values/E", data=np.asarray(values, dtype=float))
+            handle[group].attrs["ParamOrder"] = np.array(["E"], dtype=h5py.string_dtype())
+    return path, stamps
+
+
+def test_stabilize_revision_is_content_derived(tmp_path):
+    a, stamps = _revision_file(tmp_path / "a.hdf5", [0.3, 0.31, 0.29])
+    b, _ = _revision_file(tmp_path / "b.hdf5", [0.3, 0.31, 0.29])
+    c, _ = _revision_file(tmp_path / "c.hdf5", [0.3, 0.31, 0.2900000000000001])
+    assert stamps[0].encode() in a.read_bytes()  # the overwritten ID is still on disk
+    assert file_digest(a) != file_digest(b)  # the random revision is the only difference
+    ids = [stabilize_revision(p) for p in (a, b, c)]
+    assert ids[0] == ids[1] != ids[2]
+    assert file_digest(a) == file_digest(b) != file_digest(c)
+    with h5py.File(a, "r") as handle:
+        assert handle.attrs[REVISION_ATTR] == ids[0]
+        assert len(ids[0]) == 36 and ids[0].count("-") == 4
+        assert [str(x) for x in handle["fit-b"].attrs["ParamOrder"]] == ["E"]
+        assert np.array_equal(handle["fit-a"]["Values"]["E"][:], [0.3, 0.31, 0.29])
+    assert not any(stamp.encode() in a.read_bytes() for stamp in stamps)
+    assert stabilize_revision(a) == ids[0] and file_digest(a) == file_digest(b)  # idempotent
+    with h5py.File(tmp_path / "plain.hdf5", "w") as handle:
+        handle["x"] = 1
+    assert stabilize_revision(tmp_path / "plain.hdf5") is None
+
+
+def test_identical_scans_publish_identical_artifacts(rotated):
+    spec = add_scan(rotated, "repeat", windows="[[1, 8], [2, 8]]", models='["forward1"]',
+                    seeds1="[{ A = 1.0, E = 0.3 }]")
+    first, _ = run_scan(rotated, spec, "repeat1")
+    second, _ = run_scan(rotated, spec, "repeat2")
+    assert first.run_id != second.run_id
+    for kind in ("fit-parameters", "fit-records"):
+        assert first.artifact(kind)["sha256"] == second.artifact(kind)["sha256"], kind
+    with (h5py.File(first.artifact_path("fit-parameters"), "r") as a,
+          h5py.File(second.artifact_path("fit-parameters"), "r") as b):
+        assert a.attrs[REVISION_ATTR] == b.attrs[REVISION_ATTR]
+        assert sorted(a) == sorted(b) == ["Info", "rot0-forward1-1-8", "rot0-forward1-2-8"]
+    # One changed window: the shared 1-8 group is unchanged, so the digest differs
+    # only through the 3-8 group's stored values (and its name).
+    changed = add_scan(rotated, "repeat-changed", windows="[[1, 8], [3, 8]]",
+                       models='["forward1"]', seeds1="[{ A = 1.0, E = 0.3 }]")
+    third, _ = run_scan(rotated, changed, "repeat3")
+    assert third.artifact("fit-parameters")["sha256"] != first.artifact("fit-parameters")["sha256"]
+
+
+def test_repeated_rotate_publishes_identical_artifacts(rotated):
+    (run,) = Project(rotated).plan("specs/rotate.toml", through="rotate", label="rot-repeat")
+    assert rotate.execute(run)["status"] == "published"
+    first, second = Project(rotated).run("rot"), Project(rotated).run("rot-repeat")
+    for kind in ("pivot", "rotated-samplings", "rotated-bins"):
+        assert first.artifact(kind)["sha256"] == second.artifact(kind)["sha256"], kind

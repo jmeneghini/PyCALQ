@@ -40,6 +40,50 @@ def file_digest(path: str | Path, chunk: int = 1 << 22) -> str:
     return PREFIX + h.hexdigest()
 
 
+# sigmondsamplings' ``SigmondWriter`` stamps this file attribute with a fresh
+# ``uuid4`` on every write (sigmondsamplings.observables.identity.ARTIFACT_ATTR):
+# import estimate refs hash it, so samples rewritten in place get new refs. Each
+# reassignment also leaves the previous ID's bytes in freed file space. These are
+# the only per-run bytes in an otherwise deterministic file.
+REVISION_ATTR = "ss_artifact_id"
+_REVISION_PLACEHOLDER = "0" * 36
+
+
+def stabilize_revision(path: str | Path) -> str | None:
+    """Make a writer-stamped HDF5 file byte-reproducible; return its new revision ID.
+
+    The file is repacked: every root attribute and top-level object is copied
+    (``H5Ocopy``) into a fresh file, which drops freed space holding earlier
+    random IDs, with ``ss_artifact_id`` set to a fixed placeholder. The new ID is
+    that file's SHA-256 shaped as a UUID, written over the placeholder in place
+    (``attrs.modify`` at equal length leaves no other bytes changed). Different
+    contents still give a different revision, which is the writer's guarantee;
+    identical writes now give identical bytes. Returns None, leaving the file
+    untouched, when it carries no such attribute.
+    """
+    import uuid
+
+    import h5py
+
+    path = Path(path)
+    with h5py.File(path, "r") as src:
+        if REVISION_ATTR not in src.attrs:
+            return None
+        tmp = path.with_name(path.name + ".repack")
+        with h5py.File(tmp, "w") as dst:
+            for name in src.attrs:
+                dtype = src.attrs.get_id(name).dtype
+                value = _REVISION_PLACEHOLDER if name == REVISION_ATTR else src.attrs[name]
+                dst.attrs.create(name, value, dtype=dtype)
+            for name in src:
+                src.copy(src[name], dst, name=name)
+    new = str(uuid.UUID(hex=file_digest(tmp).removeprefix(PREFIX)[:32]))
+    with h5py.File(tmp, "a") as handle:
+        handle.attrs.modify(REVISION_ATTR, new)
+    os.replace(tmp, path)
+    return new
+
+
 def normalize_digest(value: str) -> str:
     """Accept a bare hex SHA-256 or ``sha256:<hex>``; return the prefixed form."""
     value = value.strip().lower()
