@@ -93,10 +93,12 @@ def _check_matrix(matrix, science, checks: _Checks, label: str, *, slots: int) -
 
 def execute(run: RunHandle, *, profile: dict[str, Any] | None = None,
             argv: list[str] | None = None,
-            before_publish: Callable[[AttemptPaths], None] | None = None) -> dict[str, Any]:
+            before_publish: Callable[[AttemptPaths], None] | None = None,
+            accept_code_change: str | None = None) -> dict[str, Any]:
     """Run one new attempt of a frozen rotate run; return its outcome record."""
     return run_attempt(run, "rotate", _compute, profile=profile, argv=argv,
-                       before_publish=before_publish)
+                       before_publish=before_publish,
+                       accept_code_change=accept_code_change)
 
 
 def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[str, Any]]:

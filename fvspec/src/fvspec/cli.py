@@ -124,7 +124,8 @@ def cmd_run(args) -> int:
                              "attempt_id": run.results["attempt_id"]})
             continue
         worker = _stage_module(run.stage)
-        outcomes.append(worker.execute(run, profile=profile, argv=["fvspec", *sys.argv[1:]]))
+        outcomes.append(worker.execute(run, profile=profile, argv=["fvspec", *sys.argv[1:]],
+                                       accept_code_change=args.accept_code_change))
     _emit({"outcomes": outcomes}, args.json)
     return 0
 
@@ -275,6 +276,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run", nargs="?", help="run ID, unique prefix or label")
     p.add_argument("--plan", help="plan JSON from `fvspec plan --out`")
     p.add_argument("--profile", help="execution profile name")
+    p.add_argument("--accept-code-change", metavar="REASON",
+                   help="run although fvspec/slat or key packages differ from the plan; the "
+                        "reason is recorded in execution.json and results.toml")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("validate", help="re-check a published run from its files")

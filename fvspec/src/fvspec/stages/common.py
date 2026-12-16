@@ -24,11 +24,20 @@ from slat.toml_config import dump_toml
 from ..errors import (
     FrozenRunChanged,
     FvspecError,
+    ImplementationChanged,
     PublicationConflict,
     RunStateError,
     ValidationFailed,
 )
-from ..identity import digest_value, file_digest
+from ..identity import (
+    code_identity,
+    code_summary,
+    compare_code,
+    digest_value,
+    environment_identity,
+    file_digest,
+    strip_private,
+)
 from ..paths import AttemptPaths
 from ..publish import atomic_write, claim_file, dumps_json, publish_new
 from ..runs import RunHandle
@@ -243,9 +252,39 @@ def _check_dependency(run: RunHandle, key: str, entry: dict[str, Any], check) ->
     check(f"upstream:{key}", current == pins, run_id=entry["run_id"])
 
 
+def check_implementation(run: RunHandle, accept_code_change: str | None) -> dict[str, Any]:
+    """Compare the executing implementation with the one the run was planned with.
+
+    fvspec/slat commits, dirty state and diff digests, the Python version and key
+    package versions are scientific: a difference stops the attempt unless
+    ``accept_code_change`` gives the reason, which is then recorded. Module
+    paths and branch names only locate the same code and are recorded as
+    informational, like the host and scheduler in the execution record.
+    """
+    code = code_identity()
+    current = code_summary(code)
+    scientific, informational = compare_code(run.manifest["code"], current)
+    record: dict[str, Any] = {
+        "planned": run.manifest["code"], "executing": current,
+        "matches_plan": not scientific, "scientific_differences": scientific,
+        "informational_differences": informational,
+    }
+    if scientific:
+        reason = (accept_code_change or "").strip()
+        if not reason:
+            record["accepted_change"] = None
+            return {"record": record, "code": code, "error": (
+                f"run {run.run_id} was planned with a different implementation "
+                f"({', '.join(scientific)}); plan a new run, or pass an explicit "
+                f"compatibility decision (--accept-code-change REASON)")}
+        record["accepted_change"] = reason
+    return {"record": record, "code": code, "error": None}
+
+
 def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
                 profile: dict[str, Any] | None = None, argv: list[str] | None = None,
-                before_publish: Callable[[AttemptPaths], None] | None = None) -> dict[str, Any]:
+                before_publish: Callable[[AttemptPaths], None] | None = None,
+                accept_code_change: str | None = None) -> dict[str, Any]:
     """Run one new attempt of a frozen ``stage`` run; return its outcome record."""
     manifest = run.manifest
     if manifest["stage"] != stage:
@@ -263,6 +302,13 @@ def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
         if not execution["verification"]["passed"]:
             raise FrozenRunChanged(f"run {run.run_id} changed after planning; nothing computed: "
                                    f"{execution['verification']['failed']}")
+        implementation = check_implementation(run, accept_code_change)
+        execution["implementation"] = implementation["record"]
+        execution["code"] = strip_private(implementation["code"])
+        execution["environment"] = environment_identity()
+        atomic_write(attempt.execution, dumps_json(execution))
+        if implementation["error"]:
+            raise ImplementationChanged(implementation["error"])
         artifacts, validation = compute(run, attempt)
         atomic_write(attempt.validation, dumps_json(validation))
         if not validation["passed"]:
@@ -270,7 +316,7 @@ def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
                                    f"{validation['failed']}")
         if before_publish is not None:
             before_publish(attempt)
-        publish(run, attempt, artifacts, validation)
+        publish(run, attempt, artifacts, validation, implementation=implementation["record"])
         outcome.update(status="published", published=True)
     except PublicationConflict as exc:
         outcome.update(status="publication-conflict", error=str(exc))
@@ -280,6 +326,9 @@ def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
         raise
     except FrozenRunChanged as exc:
         outcome.update(status="verification-failed", error=str(exc))
+        raise
+    except ImplementationChanged as exc:
+        outcome.update(status="implementation-changed", error=str(exc))
         raise
     except BaseException as exc:
         outcome.update(status="interrupted" if isinstance(exc, KeyboardInterrupt) else "failed",
@@ -295,7 +344,8 @@ def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
 
 
 def publish(run: RunHandle, attempt: AttemptPaths, artifacts: list[dict],
-             validation: dict[str, Any]) -> None:
+            validation: dict[str, Any], *,
+            implementation: dict[str, Any] | None = None) -> None:
     """Claim, publish ``validation.json``, then ``results.toml`` (no clobber)."""
     if run.paths.results.exists():
         raise PublicationConflict(f"run {run.run_id} is already published")
@@ -315,6 +365,12 @@ def publish(run: RunHandle, attempt: AttemptPaths, artifacts: list[dict],
                        "attempt_copy": attempt.validation.relative_to(run.paths.root).as_posix()},
         "artifacts": artifacts,
     }
+    if implementation is not None:
+        results["implementation"] = {
+            k: implementation[k] for k in ("matches_plan", "scientific_differences",
+                                           "informational_differences")}
+        if implementation.get("accepted_change"):
+            results["implementation"]["accepted_change"] = implementation["accepted_change"]
     try:
         publish_new(run.paths.results, dump_toml(results))
     except FileExistsError as exc:  # pragma: no cover - the claim makes this unreachable

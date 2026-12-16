@@ -161,6 +161,30 @@ def code_summary(code: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+SCIENTIFIC_CODE_FIELDS = ("commit", "dirty", "diff_sha256")
+"""Per-repository fields whose change is a change of scientific implementation."""
+INFORMATIONAL_CODE_FIELDS = ("module_path", "branch")
+"""Per-repository fields that only locate or name the same implementation."""
+
+
+def compare_code(planned: dict[str, Any], current: dict[str, Any],
+                 labels: tuple[str, ...] = ("fvspec", "slat"), *,
+                 interpreter: bool = True) -> tuple[list[str], list[str]]:
+    """``(scientific, informational)`` differences between two :func:`code_summary` records."""
+    scientific, informational = [], []
+    for label in labels:
+        a, b = planned.get(label) or {}, current.get(label) or {}
+        scientific += [f"{label}.{k}" for k in SCIENTIFIC_CODE_FIELDS if a.get(k) != b.get(k)]
+        informational += [f"{label}.{k}" for k in INFORMATIONAL_CODE_FIELDS
+                          if a.get(k) != b.get(k)]
+    if interpreter:
+        if planned.get("python") != current.get("python"):
+            scientific.append("python")
+        a, b = planned.get("packages") or {}, current.get("packages") or {}
+        scientific += [f"packages.{k}" for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+    return scientific, informational
+
+
 def strip_private(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: strip_private(v) for k, v in value.items() if not k.startswith("_")}
