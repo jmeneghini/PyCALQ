@@ -22,7 +22,7 @@ cd "$FVSPEC"
 echo "job $SLURM_JOB_ID on $(hostname) at $(date -Is)"
 git rev-parse HEAD; git status --porcelain
 git -C "$SS_SRC" rev-parse HEAD; git -C "$SS_SRC" status --porcelain
-python -c "import slat.correlators, fvspec; print(slat.correlators.__file__, fvspec.__file__)"
+python -c "import slat, sigmondsamplings, fvspec; print('slat', slat.__file__); print('sigmondsamplings', sigmondsamplings.__file__); print('fvspec', fvspec.__file__)"
 PYTEST=(python -m pytest -q -p no:cacheprovider)
 if [ $# -gt 0 ] || [ "${SLURM_CPUS_PER_TASK:-1}" -lt 2 ]; then
   srun "${PYTEST[@]}" "$@"

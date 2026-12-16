@@ -578,3 +578,44 @@ def test_reuse_keeps_both_searches_and_the_union_of_flags(rotated, monkeypatch):
     choice = make_choice(Project(rotated), "both-new", row["fit_id"], reviewer="t",
                          acknowledge=["competing-minima"], qualification="five-seed competitor")
     assert choice.acknowledged == ["competing-minima"]
+
+
+def test_direct_and_file_backed_failure_metadata_agree(rotated, monkeypatch):
+    """§15 step 1: a reload from fvspec's published files has the same counts and the
+    same failure map as the in-memory result that wrote them."""
+    from slat.fitting import FitResult
+
+    spec = add_scan(rotated, "failmeta", windows="[[1, 8]]", models='["forward1"]')
+    original = scan._fit_replicas
+
+    def failing(fit, central, n):
+        batch = original(fit, central, n)
+        batch.success[4] = False
+        batch.messages = tuple("injected failure" if i == 4 else m
+                               for i, m in enumerate(batch.messages))
+        return batch
+
+    direct = []
+    write_records = FitResult.write_records
+
+    def capture(self, filename, group="records", overwrite=False):
+        direct.append(self)
+        return write_records(self, filename, group=group, overwrite=overwrite)
+
+    monkeypatch.setattr(scan, "_fit_replicas", failing)
+    monkeypatch.setattr(FitResult, "write_records", capture)
+    run, index = run_scan(rotated, spec, "failmeta")
+    (row,) = index["rows"]
+    (result,) = direct
+    fid = row["fit_id"]
+    loaded = FitResult.from_hdf5(params_file=run.artifact_path("fit-parameters"),
+                                 params_group=fid,
+                                 records_file=run.artifact_path("fit-records"),
+                                 records_group=fid)
+    assert (result.n_fits, result.n_failed) == (12, 1)
+    assert (loaded.n_fits, loaded.n_failed) == (result.n_fits, result.n_failed)
+    assert sorted(loaded.failures) == sorted(result.failures) == [5]
+    assert row["resampled"]["failed_replicas"] == [5]
+    assert [r["success"] for r in loaded.records] == [r["success"] for r in
+                                                      sorted(result.records,
+                                                             key=lambda r: r["resamp_idx"])]
