@@ -123,3 +123,59 @@ def test_primitives(tmp_path):
     lines = set(target.read_text().splitlines())
     assert len(lines) == 1  # one complete writer's content, never a mix
     assert not list(tmp_path.glob(".f.txt.*.tmp"))
+
+
+def test_abandoned_claim_is_reported_and_released_only_on_confirmation(project, monkeypatch):
+    from fvspec.stages import common
+
+    (run,) = project.plan("rotate")
+    real = common.publish_new
+
+    def killed(path, data):
+        raise Interrupt("killed after the claim")
+
+    monkeypatch.setattr(common, "publish_new", killed)
+    with pytest.raises(Interrupt):
+        rotate.execute(run)
+    monkeypatch.setattr(common, "publish_new", real)
+
+    status = common.publication_status(run)
+    assert status["state"] == "claimed-unpublished"
+    assert status["claim"]["attempt_id"] == "attempt-001"
+    assert status["owner"]["outcome"] == "interrupted"
+    assert status["owner"]["host"] and status["owner"]["pid"]
+    os.utime(run.paths.publication_claim, (0, 0))  # an old claim is never reclaimed by age
+    calls = []
+    monkeypatch.setattr(rotate, "_compute", lambda run, attempt: calls.append(1))
+    with pytest.raises(PublicationConflict, match="attempt-001.*interrupted"):
+        rotate.execute(run)
+    assert calls == []  # the conflict is found before any compute
+    monkeypatch.undo()
+
+    with pytest.raises(RunStateError, match="owned by attempt-001"):
+        common.release_claim(run, "attempt-002", writer_stopped="job ended")
+    with pytest.raises(RunStateError, match="confirm"):
+        common.release_claim(run, "attempt-001", writer_stopped="  ")
+    record = common.release_claim(run, "attempt-001", writer_stopped="job 1 ended (sacct)")
+    assert not run.paths.publication_claim.exists()
+    released = json.loads(record.read_text())
+    assert released["claim"]["attempt_id"] == "attempt-001"
+    assert released["writer_stopped"] == "job 1 ended (sacct)"
+
+    outcome = rotate.execute(run)
+    assert outcome["status"] == "published" and outcome["attempt_id"] == "attempt-003"
+    assert common.publication_status(run)["state"] == "published"
+    with pytest.raises(RunStateError, match="published"):
+        common.release_claim(run, "attempt-003", writer_stopped="x")
+
+
+def test_publication_status_cli(project, project_root, capsys):
+    from test_run import cli
+
+    (run,) = project.plan("rotate", label="pub")
+    code, status = cli(project_root, "publication", "pub", capsys=capsys)
+    assert code == 0 and status["state"] == "unclaimed"
+    rotate.execute(run)
+    code, status = cli(project_root, "publication", "pub", capsys=capsys)
+    assert code == 0 and status["state"] == "published"
+    assert status["published_by"] == "attempt-001"

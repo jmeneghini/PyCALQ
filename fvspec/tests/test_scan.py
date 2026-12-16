@@ -408,3 +408,173 @@ def test_repeated_rotate_publishes_identical_artifacts(rotated):
     first, second = Project(rotated).run("rot"), Project(rotated).run("rot-repeat")
     for kind in ("pivot", "rotated-samplings", "rotated-bins"):
         assert first.artifact(kind)["sha256"] == second.artifact(kind)["sha256"], kind
+
+
+# -- replay protection for scans (redesign §15 step 2) ---------------------------------
+
+
+def _spy_compute(monkeypatch):
+    calls = []
+
+    def spy(run, attempt):
+        calls.append(attempt.id)
+        raise AssertionError("compute reached")
+
+    monkeypatch.setattr(scan, "_compute", spy)
+    return calls
+
+
+def test_scan_dependency_changed_after_plan_never_computes(tmp_path, monkeypatch):
+    from fvspec.errors import InputIdentityError
+
+    root = make_project(tmp_path / "proj")
+    (rot,) = Project(root).plan("specs/rotate.toml", through="rotate", label="rot")
+    rotate.execute(rot)
+    spec = add_scan(root, "dep", windows="[[1, 8]]", models='["forward1"]')
+    (run,) = Project(root).plan(spec, through="scan", label="dep", rotation="rot")
+    calls = _spy_compute(monkeypatch)
+    path = Project(root).run("rot").artifact_path("rotated-samplings")
+    path.write_bytes(path.read_bytes() + b"\0")
+    with pytest.raises(InputIdentityError):
+        scan.execute(run)
+    assert calls == [] and not run.is_published
+    assert run.attempts()[0]["outcome"]["status"] == "verification-failed"
+
+
+def _reuse_extra(*runs, accept=""):
+    names = ", ".join(f'"{r}"' for r in runs)
+    return f"""
+        [scan.reuse]
+        runs = [{names}]
+        delta_chi2 = 0.01
+        delta_E = 0.005
+        {accept}
+        """
+
+
+def test_reuse_pins_source_settings_and_refuses_changed_sources(rotated, monkeypatch):
+    from fvspec.errors import InputIdentityError
+    from fvspec.identity import digest_value
+
+    source_spec = add_scan(rotated, "pin-src", windows="[[1, 8]]", models='["forward1"]',
+                           seeds1="[{ A = 1.0, E = 0.3 }]")
+    source, _ = run_scan(rotated, source_spec, "pin-src")
+    spec = add_scan(rotated, "pin-new", windows="[[1, 8]]", models='["forward1"]',
+                    seeds1="[{ A = 1.0, E = 0.3 }]", extra=_reuse_extra("pin-src"))
+    (run,) = Project(rotated).plan(spec, through="scan", label="pin-new", rotation="rot")
+    entry = next(i for i in run.manifest["inputs"] if i["role"] == "reuse")
+    science = source.resolved()["science"]
+    assert entry["config_sha256"] == source.manifest["config"]["sha256"]
+    assert entry["preset_sha256"] == digest_value(science["preset"])
+    assert entry["fit_settings"] == {"forward1": scan.reuse_fingerprint(science["preset"],
+                                                                         "forward1")}
+    assert entry["implementation"]["slat"]["commit"] == source.manifest["code"]["slat"]["commit"]
+    frozen = run.resolved()["science"]["reuse"]["runs"][0]
+    assert frozen["preset_sha256"] == entry["preset_sha256"]
+
+    calls = _spy_compute(monkeypatch)
+    path = source.paths.resolved
+    path.write_text(path.read_text() + "\n")  # the source's frozen preset is no longer pinned
+    with pytest.raises(InputIdentityError, match="reuse"):
+        scan.execute(run)
+    assert calls == [] and not run.is_published
+
+
+def test_reuse_rejects_a_different_implementation_unless_excepted(rotated, monkeypatch):
+    from fvspec import identity, resolve_scan
+    from fvspec.errors import ResolutionError
+
+    source_spec = add_scan(rotated, "impl-src", windows="[[1, 8]]", models='["forward1"]',
+                           seeds1="[{ A = 1.0, E = 0.3 }]")
+    run_scan(rotated, source_spec, "impl-src")
+    real = identity.code_identity
+
+    def other_slat():
+        code = real()
+        code["slat"]["git"] = {**(code["slat"]["git"] or {}), "commit": "f" * 40}
+        return code
+
+    monkeypatch.setattr(resolve_scan, "code_identity", other_slat)
+    spec = add_scan(rotated, "impl-new", windows="[[1, 8]]", models='["forward1"]',
+                    seeds1="[{ A = 1.0, E = 0.3 }]", extra=_reuse_extra("impl-src"))
+    with pytest.raises(ResolutionError, match="implementation"):
+        Project(rotated).plan(spec, through="scan", label="impl-new", rotation="rot")
+    accept = 'accept_implementation = { "impl-src" = "historical source; test exception" }'
+    spec = add_scan(rotated, "impl-ok", windows="[[1, 8]]", models='["forward1"]',
+                    seeds1="[{ A = 1.0, E = 0.3 }]", extra=_reuse_extra("impl-src", accept=accept))
+    (run,) = Project(rotated).plan(spec, through="scan", label="impl-ok", rotation="rot")
+    (frozen,) = run.resolved()["science"]["reuse"]["runs"]
+    assert frozen["implementation_exception"] == "historical source; test exception"
+    assert frozen["implementation_differences"] == ["slat.commit"]
+
+
+def test_reuse_rule_bounds_are_strict():
+    preset = {"models": {"m": {"params": ["A", "E"], "seeds": []}}, "normalization": {},
+              "covariance": {}, "minimizer": {}}
+    row = {"observable": "x", "tmin": 1, "tmax": 8, "model": "m",
+           "central": {"chi2": 1.0, "params": {"E": 0.5}}}
+    key = ("x", 1, 8, "m", scan.reuse_fingerprint(preset, "m"))
+    sources = object.__new__(scan.ReuseSources)
+    rule = {"delta_chi2": 0.5, "delta_E": 0.25}
+    for chi2, energy, reused in ((1.25, 0.625, True), (1.5, 0.5, False), (1.0, 0.75, False)):
+        source = {"central": {"chi2": chi2, "params": {"E": energy}}}
+        sources.rows = {key: [({"run_id": "s"}, source)]}
+        assert (sources.find(row, preset, rule) is not None) is reused, (chi2, energy)
+
+
+def test_reuse_keeps_both_searches_and_the_union_of_flags(rotated, monkeypatch):
+    from fvspec.choices import ambiguities
+
+    def preset_with_forward1_competition(name):
+        path = rotated / "configs" / "fit" / f"{name}.toml"
+        path.write_text(path.read_text().replace('competing_models = ["forward2"]',
+                                                 'competing_models = ["forward1", "forward2"]'))
+
+    seeds3 = "[{ A = 1.0, E = 0.3 }, { A = 1.0, E = 0.31 }, { A = 1.0, E = 0.29 }]"
+    source_spec = add_scan(rotated, "both-src", windows="[[1, 8]]", models='["forward1"]',
+                           seeds1=seeds3)
+    preset_with_forward1_competition("both-src")
+    source, source_index = run_scan(rotated, source_spec, "both-src")
+    source_row = rows(source_index)["rot0-forward1-1-8"]
+    assert source_row["central"]["competing_minima"] is False
+
+    real = scan._central_trial
+
+    def discovering(fit, x0):
+        if x0["E"] != 0.77:
+            return real(fit, x0)
+        base = real(fit, {"A": 1.0, "E": 0.3})
+        return {**base, "chi2": base["chi2"] + 0.5,
+                "params": {**base["params"], "E": base["params"]["E"] + 0.2}}
+
+    monkeypatch.setattr(scan, "_central_trial", discovering)
+    seeds5 = seeds3[:-1] + ", { A = 1.0, E = 0.5 }, { A = 1.0, E = 0.77 }]"
+    spec = add_scan(rotated, "both-new", windows="[[1, 8]]", models='["forward1"]',
+                    seeds1=seeds5, extra=_reuse_extra("both-src"))
+    preset_with_forward1_competition("both-new")
+    run, index = run_scan(rotated, spec, "both-new")
+    row = rows(index)["rot0-forward1-1-8"]
+    assert row["reused_from"]["run_id"] == source.run_id
+    # The reused fit keeps the source's search; this run's search is kept beside it.
+    assert row["central_trials"] == source_row["central_trials"]
+    assert row["central"] == source_row["central"]
+    search = row["reuse_check"]
+    assert len(search["central_trials"]) == 5
+    assert search["central"]["competing_minima"] is True
+    assert search["rule"] == {"delta_chi2": 0.01, "delta_E": 0.005, "comparison": "strict"}
+    assert search["decision"] == "reused"
+    assert row["ambiguity"] == {"flags": ["competing-minima"], "reused_fit": [],
+                                "current_search": ["competing-minima"]}
+    assert ambiguities(row) == ["competing-minima"]
+    assert row["diagnostics"]["leading_candidate"] is False
+    with (h5py.File(source.artifact_path("fit-parameters"), "r") as a,
+          h5py.File(run.artifact_path("fit-parameters"), "r") as b):
+        for name in ("A", "E"):
+            key = scan.values_key(name)
+            assert np.array_equal(a[row["fit_id"]]["Values"][key][:],
+                                  b[row["fit_id"]]["Values"][key][:])
+    with pytest.raises(SelectionError, match="ambiguous"):
+        make_choice(Project(rotated), "both-new", row["fit_id"], reviewer="t")
+    choice = make_choice(Project(rotated), "both-new", row["fit_id"], reviewer="t",
+                         acknowledge=["competing-minima"], qualification="five-seed competitor")
+    assert choice.acknowledged == ["competing-minima"]
