@@ -131,9 +131,9 @@ def cmd_run(args) -> int:
 
 
 def _stage_module(stage: str):
-    from .stages import export, rotate, scan
+    from .stages import compare, export, rotate, scan
 
-    modules = {"rotate": rotate, "scan": scan, "export": export}
+    modules = {"rotate": rotate, "scan": scan, "export": export, "compare": compare}
     if stage not in modules:
         raise FvspecError(f"no worker for stage {stage!r}")
     return modules[stage]
@@ -231,6 +231,20 @@ def cmd_publication(args) -> int:
                **publication_status(run)}, args.json)
         return 0
     _emit(publication_status(run), args.json)
+    return 0
+
+
+def cmd_stability(args) -> int:
+    from .stages import compare
+
+    run = _project(args).run(args.run)
+    if run.stage != "compare":
+        raise FvspecError(f"{args.run!r} is a {run.stage} run, not a compare run")
+    view = compare.view(compare.load_comparison(run))
+    if args.json:
+        _emit(view, True)
+    else:
+        print(compare.format_view(view))
     return 0
 
 
@@ -342,6 +356,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--writer-stopped", metavar="EVIDENCE",
                    help="required with --release: how you confirmed the writer has stopped")
     p.set_defaults(func=cmd_publication)
+
+    p = sub.add_parser("stability", help="review a published stability comparison")
+    p.add_argument("run", help="compare run ID, unique prefix or label")
+    p.set_defaults(func=cmd_stability)
 
     p = sub.add_parser("runs", help="list runs")
     p.set_defaults(func=cmd_runs)
