@@ -32,6 +32,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+# A serializer warning means a model holds an unvalidated value (e.g. a dict set
+# through ``model_copy(update=...)``); fail instead of dumping it silently.
+filterwarnings = ["error:Pydantic serializer warnings"]
 
 [tool.ruff]
 line-length = 100
