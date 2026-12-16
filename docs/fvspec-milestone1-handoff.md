@@ -490,3 +490,57 @@ Not decided here. Candidates:
 - land the `FitResult.from_hdf5` count fix in sigmondsamplings;
 - decide whether to merge `slat-correlator-exports` and install fvspec into
   `lqcd-ernest`.
+
+## §15 step 2: replay and review gaps (2026-12-16)
+
+Branch `claude/fvspec-digest-stability-737547`, after the plan update `c8612fb`.
+Failing fixtures first (`f6f53df`; green job 1934224: 33 failed, 19 passed),
+then one commit per behavior:
+
+| Commit | Behavior | Fixture evidence (green) |
+|---|---|---|
+| `d49589b` | Verify before execution: config bytes, spec hash, `inputs.json` vs manifest (new manifests pin it as `inputs_record`), input digest/group/sample order, reuse artifacts, upstream runs. Mismatch → `verification-failed`, no compute. | 1934228, 43 passed |
+| `f45fa7a` | Record what ran: full code identity and environment per attempt; fvspec/slat commit, dirty diff, Python and key packages must match the plan unless `--accept-code-change REASON`; paths/branches informational. | 1934236, 34 passed |
+| `ce934c5` | Pin reuse inputs: source config, preset, per-model fingerprints and implementation frozen and rechecked; different implementation needs `[scan.reuse].accept_implementation`; strict Δχ²/ΔE bounds tested. | 1934243, 41 passed |
+| `9ae…`→`(scan)` | Preserve both searches: reused rows keep the source search; this run's trials, rule, decision and flags sit in `reuse_check`; review uses the union (`ambiguity`). | 1934251, 17 passed |
+| `91130e1` | One choice policy (`validate_choice`) for writing and resolving; files written now carry `policy = "fvspec.choice-policy/2"`; older files resolve under their original rules and report `review_required`, which blocks export. | 1934255, 28 passed |
+| `27cf2a3` | Export only E (plan-time refusal; replay check; E1 not choosable). | 1934260, 20 passed |
+| `b6dcc48` | Recoverable publication: rich claims, `fvspec publication RUN`, release only by the owner with `--writer-stopped EVIDENCE`; never by age. README documents recovery. | 1934261, 17 passed |
+| `2649622` | Test speed-up: environment identity cached per process; `test.sbatch` runs two parallel shards. Full suite 106 s → 57 s. | 1934264 (serial, 71 passed), 1934291 (sharded, 71 passed) |
+
+**Real-data checks.** Read-only against the pilot project (script and output in
+`~/code/lqcd/worktrees/logs/digest-exp/raid_check.{py,out}`): `fit2`, `full`
+(10 chosen, 4 unset) and `full-ambiguity` resolve under their original policy
+with no `review_required`; none of the 106 reused rows in `full-primary` gains a
+flag from its own search; `rot12-forward2-6-12` is flagged `competing-minima`
+by its own central search. Historical manifests pass `verify_frozen` with
+`inputs_record` reported as not recorded.
+
+**Gate re-run** in a separate copy,
+`/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/fvspec-step2-regression`
+(authored files and the published `retained20-r1` copied; spec reuse source
+renamed `s2-early`; harness `scripts/step2_gates.sbatch`, failures propagate):
+job 1934301 (`s2-early`, 140 fits, 4:47) and job 1934302 (`s2-primary`, 408
+fits, 9:32), fvspec `2649622`, slat `10ed885`, both clean. All 408 rows equal
+the pilot's `full-primary` exactly (`gates/s2-primary-vs-pilot.json`: 0
+differences; the 106 reused rows add `reuse_check.central_trials/rule/decision/
+flags` and `ambiguity`); `gates/primary-s2.json` passed (max relative difference
+~2e-16); the archived selection imported as `choices/s2.toml` under policy 2
+with nothing to review, and the ambiguous fit was refused without
+acknowledgement; `s2-spectrum` exported; `gates/kbfit-load-s2.json` passed.
+
+**Compatibility decisions to confirm.**
+
+- Published scans planned with reuse before `ce934c5` (`full-primary`,
+  `digest-a-primary`) carry no reuse pins; re-executing such a plan is refused
+  (re-plan instead). They are all published, so nothing current is blocked.
+- Choices files without `policy` resolve under their original rules; anything
+  only the new rules reject is `review_required` and blocks export until a new
+  review. No pilot file is affected.
+- The spec hash is compared as recorded, not recomputed: TOML drops the
+  science's `None` values. The config digest pins `resolved.toml` bytes.
+- Any change to the fvspec or slat tree between `plan` and `run` (including
+  editing a worktree while a job runs from it) now stops the attempt; the
+  pilot scripts plan and run in one job and are unaffected.
+- Not done here: step 1's combined sigmondsamplings tree (exports plus
+  corrected fit reloads) and the rerun of both fixture suites against it.
