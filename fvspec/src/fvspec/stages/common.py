@@ -327,6 +327,8 @@ def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
         atomic_write(attempt.execution, dumps_json(execution))
         if implementation["error"]:
             raise ImplementationChanged(implementation["error"])
+        if run.paths.publication_claim.exists() or run.is_published:
+            raise _claim_conflict(run)  # found before any compute
         artifacts, validation = compute(run, attempt)
         atomic_write(attempt.validation, dumps_json(validation))
         if not validation["passed"]:
@@ -361,15 +363,108 @@ def run_attempt(run: RunHandle, stage: str, compute: Compute, *,
     return outcome
 
 
+def _claim_content(attempt: AttemptPaths) -> str:
+    job = os.environ.get("SLURM_JOB_ID")
+    return dumps_json({"attempt_id": attempt.id, "host": platform.node(), "pid": os.getpid(),
+                       "job_id": job, "claimed": _now()})
+
+
+def read_claim(path: Path) -> dict[str, Any]:
+    """A publication claim: JSON since step 2, a bare attempt ID before."""
+    text = path.read_text().strip()
+    try:
+        claim = json.loads(text)
+        if isinstance(claim, dict) and "attempt_id" in claim:
+            return claim
+    except json.JSONDecodeError:
+        pass
+    return {"attempt_id": text, "format": "legacy (attempt ID only)"}
+
+
+RECOVERY = ("if that writer has stopped (check its job with sacct and its host/pid), release the "
+            "claim with `fvspec publication RUN --release ATTEMPT --writer-stopped EVIDENCE`; a "
+            "claim is never reclaimed by age")
+
+
+def publication_status(run: RunHandle) -> dict[str, Any]:
+    """Who holds or completed this run's publication, for diagnosis and recovery."""
+    out: dict[str, Any] = {"run_id": run.run_id}
+    claim_path = run.paths.publication_claim
+    claim = read_claim(claim_path) if claim_path.exists() else None
+    if run.is_published:
+        out.update(state="published", published_by=run.results["attempt_id"])
+        if claim is not None:
+            out["claim"] = claim
+        return out
+    if claim is None:
+        out["state"] = "unclaimed"
+        return out
+    attempt = run.paths.attempt(claim["attempt_id"])
+    execution = json.loads(attempt.execution.read_text()) if attempt.execution.is_file() else {}
+    outcome = json.loads(attempt.outcome.read_text()) if attempt.outcome.is_file() else None
+    out.update(state="claimed-unpublished", claim=claim, owner={
+        "attempt_id": claim["attempt_id"],
+        "outcome": None if outcome is None else outcome.get("status"),
+        "host": claim.get("host", execution.get("host")),
+        "pid": claim.get("pid", execution.get("pid")),
+        "job_id": claim.get("job_id") or (execution.get("scheduler") or {}).get("job_id"),
+        "started": execution.get("started"),
+        "claimed": claim.get("claimed"),
+    }, recovery=RECOVERY)
+    return out
+
+
+def _claim_conflict(run: RunHandle) -> PublicationConflict:
+    status = publication_status(run)
+    if status["state"] == "published":
+        return PublicationConflict(f"run {run.run_id} is already published by "
+                                   f"{status['published_by']}")
+    owner = status["owner"]
+    return PublicationConflict(
+        f"run {run.run_id}: publication claimed by {owner['attempt_id']} (outcome: "
+        f"{owner['outcome'] or 'none recorded: running or killed'}, host {owner['host']}, "
+        f"pid {owner['pid']}, job {owner['job_id']}) and not published; {RECOVERY}")
+
+
+def release_claim(run: RunHandle, attempt_id: str, *, writer_stopped: str) -> Path:
+    """Remove an abandoned claim after the caller confirms its writer has stopped.
+
+    Refuses a published run, a claim held by another attempt and a blank
+    confirmation. The claim and the confirmation are kept in the owner
+    attempt's ``released-claim.json``.
+    """
+    from ..publish import publish_new
+
+    status = publication_status(run)
+    if status["state"] == "published":
+        raise RunStateError(f"run {run.run_id} is published by {status['published_by']}; there is "
+                            f"no abandoned claim to release")
+    if status["state"] == "unclaimed":
+        raise RunStateError(f"run {run.run_id} has no publication claim")
+    owner = status["claim"]["attempt_id"]
+    if owner != attempt_id:
+        raise RunStateError(f"run {run.run_id}: the claim is owned by {owner}, not {attempt_id}")
+    if not writer_stopped.strip():
+        raise RunStateError("confirm that the claiming writer has stopped (job state, host and "
+                            "pid) with --writer-stopped EVIDENCE")
+    record = run.paths.attempt(owner).root / "released-claim.json"
+    publish_new(record, dumps_json({"run_id": run.run_id, "claim": status["claim"],
+                                    "owner": status["owner"], "writer_stopped": writer_stopped,
+                                    "released": _now(), "released_by": {
+                                        "host": platform.node(), "pid": os.getpid(),
+                                        "job_id": os.environ.get("SLURM_JOB_ID")}}))
+    run.paths.publication_claim.unlink()
+    return record
+
+
 def publish(run: RunHandle, attempt: AttemptPaths, artifacts: list[dict],
             validation: dict[str, Any], *,
             implementation: dict[str, Any] | None = None) -> None:
     """Claim, publish ``validation.json``, then ``results.toml`` (no clobber)."""
     if run.paths.results.exists():
         raise PublicationConflict(f"run {run.run_id} is already published")
-    if not claim_file(run.paths.publication_claim, attempt.id + "\n"):
-        owner = run.paths.publication_claim.read_text().strip()
-        raise PublicationConflict(f"run {run.run_id}: publication claimed by {owner}")
+    if not claim_file(run.paths.publication_claim, _claim_content(attempt)):
+        raise _claim_conflict(run)
     text = attempt.validation.read_bytes()
     atomic_write(run.paths.validation, text)
     results = {

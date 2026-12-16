@@ -65,6 +65,32 @@ claim publication, write `validation.json`, and publish `results.toml`
 nothing and stays inspectable; a retry is a new attempt; a published run is
 never rerun (plan a new run to repeat it).
 
+Before any compute, every attempt re-verifies the frozen run (resolved config
+bytes, spec hash, `inputs.json` against the manifest, every input's digest,
+group and sample order, reuse sources and upstream runs) and compares the
+executing fvspec/slat revisions, diffs and key package versions with the plan.
+A mismatch ends the attempt as `verification-failed` or
+`implementation-changed`; `fvspec run --accept-code-change REASON` records an
+explicit decision to proceed. Do not edit the fvspec or slat source tree
+between `plan` and `run`, including while a test job runs from it.
+
+### Recovering an abandoned publication claim
+
+An attempt killed between claiming publication and writing `results.toml`
+leaves `runs/<id>/.publication.claim`, and every later attempt stops with a
+`PublicationConflict` naming the owner. `fvspec publication RUN` reports the
+owner attempt, its outcome, host, pid and Slurm job. Confirm that writer has
+stopped (`sacct -j JOB` on the login node shows a terminal state, or the pid is
+gone on that host), then release it:
+
+```bash
+fvspec publication RUN --release attempt-NNN --writer-stopped "sacct: job 123 CANCELLED"
+```
+
+The claim and your evidence are kept in that attempt's `released-claim.json`;
+the next `fvspec run RUN` publishes normally. A claim is never released
+because it is old, only on this confirmation.
+
 From a notebook:
 
 ```python

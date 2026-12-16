@@ -218,6 +218,22 @@ def cmd_choice_show(args) -> int:
     return 0
 
 
+def cmd_publication(args) -> int:
+    from .stages.common import publication_status, release_claim
+
+    run = _project(args).run(args.run)
+    if args.release:
+        if not args.writer_stopped:
+            raise FvspecError("--release needs --writer-stopped EVIDENCE (e.g. the sacct state of "
+                              "the claiming job)")
+        record = release_claim(run, args.release, writer_stopped=args.writer_stopped)
+        _emit({"released": args.release, "record": str(record),
+               **publication_status(run)}, args.json)
+        return 0
+    _emit(publication_status(run), args.json)
+    return 0
+
+
 def cmd_runs(args) -> int:
     rows = []
     for run in _project(args).runs():
@@ -318,6 +334,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = csub.add_parser("show", help="verify and resolve a choices file")
     p.add_argument("name")
     p.set_defaults(func=cmd_choice_show)
+
+    p = sub.add_parser("publication", help="publication claim and owner of a run; release an "
+                                          "abandoned claim")
+    p.add_argument("run")
+    p.add_argument("--release", metavar="ATTEMPT", help="release the claim held by ATTEMPT")
+    p.add_argument("--writer-stopped", metavar="EVIDENCE",
+                   help="required with --release: how you confirmed the writer has stopped")
+    p.set_defaults(func=cmd_publication)
 
     p = sub.add_parser("runs", help="list runs")
     p.set_defaults(func=cmd_runs)
