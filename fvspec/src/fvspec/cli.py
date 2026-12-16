@@ -41,6 +41,8 @@ def _project(args):
 def cmd_project_init(args) -> int:
     from slat.toml_config import dump_toml
 
+    from .publish import publish_new
+
     root = Path(args.directory).resolve()
     root.mkdir(parents=True, exist_ok=True)
     project_file = root / "project.toml"
@@ -52,7 +54,10 @@ def cmd_project_init(args) -> int:
     for sub in ("configs/basis", "configs/ensembles", "profiles", "inputs", "specs", "choices",
                 "plans", "runs", "reviews", "exports", "historical"):
         (root / sub).mkdir(parents=True, exist_ok=True)
-    project_file.write_text(dump_toml(doc))
+    try:  # atomic and no-clobber: a concurrent init that won keeps its file
+        publish_new(project_file, dump_toml(doc))
+    except FileExistsError as exc:
+        raise FvspecError(f"{project_file} already exists") from exc
     print(f"created fvspec project {args.name!r} at {root}")
     return 0
 
