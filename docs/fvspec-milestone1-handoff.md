@@ -542,5 +542,24 @@ acknowledgement; `s2-spectrum` exported; `gates/kbfit-load-s2.json` passed.
 - Any change to the fvspec or slat tree between `plan` and `run` (including
   editing a worktree while a job runs from it) now stops the attempt; the
   pilot scripts plan and run in one job and are unaffected.
-- Not done here: step 1's combined sigmondsamplings tree (exports plus
-  corrected fit reloads) and the rerun of both fixture suites against it.
+
+## §15 step 1: verified on the combined sigmondsamplings tree
+
+Combined tree `6a238c2` (`fvspec-combined-exports-reload`, at
+`~/code/lqcd/worktrees/sigmondsamplings-fvspec-combined`): `10ed885` exports
+merged with the `FitResult.from_hdf5` records fix `dd35479`. Both trees clean;
+the logs print the resolved `slat`, `sigmondsamplings` and `fvspec` paths.
+
+| Check | Job (green) | Result |
+|---|---|---|
+| fvspec fixture suite, `SS_SRC` = combined, fvspec `7675b47` | 1934342 | 41 + 31 = 72 passed |
+| Library: `test_fitting_driver.py`, `test_slat_reexports.py` | 1934344 | 65 passed |
+| Library baseline (§15 list) | 1934344 | 132 passed |
+| New fvspec test on the old `10ed885` tree | 1934343 | fails as expected: reload gives `(n_fits, n_failed) = (0, 0)` against `(12, 1)` direct |
+
+**Failure metadata.** `test_direct_and_file_backed_failure_metadata_agree`
+(`7675b47`) injects one replica failure into a fixture scan, captures the
+in-memory `FitResult` at write time and reloads it with `FitResult.from_hdf5`
+from the published fit-parameters and fit-records files. On the combined tree
+`n_fits`, `n_failed`, the failure map (`{5}`) and per-replica success agree;
+the library's own direct/file/both cases in `test_fitting_driver.py` pass too.
