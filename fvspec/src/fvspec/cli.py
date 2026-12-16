@@ -130,9 +130,9 @@ def cmd_run(args) -> int:
 
 
 def _stage_module(stage: str):
-    from .stages import rotate, scan
+    from .stages import export, rotate, scan
 
-    modules = {"rotate": rotate, "scan": scan}
+    modules = {"rotate": rotate, "scan": scan, "export": export}
     if stage not in modules:
         raise FvspecError(f"no worker for stage {stage!r}")
     return modules[stage]
@@ -185,10 +185,26 @@ def cmd_choose(args) -> int:
     project = _project(args)
     choice = make_choice(project, args.scan, args.fit_id, reviewer=args.reviewer,
                          status=args.status, rationale=args.rationale,
-                         qualification=args.qualification)
+                         qualification=args.qualification, acknowledge=args.acknowledge)
     path = write_choices(project, args.name, [choice])
     _emit({"written": str(path), **choice.model_dump(exclude_none=True)}, args.json)
     return 0
+
+
+def cmd_export(args) -> int:
+    from .stages import export
+
+    project = _project(args)
+    profile = _apply_profile(project, args.profile)
+    (run,) = project.plan(args.choices, through="export", label=args.label,
+                          request={"argv": ["fvspec", *sys.argv[1:]]})
+    outcome = export.execute(run, profile=profile, argv=["fvspec", *sys.argv[1:]])
+    run = project.run(run.run_id)
+    report = export.validate_published(run)
+    dest = export.link_export(run, args.label) if report["passed"] else None
+    _emit({"outcome": outcome, "validate_passed": report["passed"],
+           "exported": None if dest is None else str(dest)}, args.json)
+    return 0 if report["passed"] else 1
 
 
 def cmd_choice_show(args) -> int:
@@ -281,7 +297,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--status", choices=("chosen", "provisional"), default="chosen")
     p.add_argument("--rationale")
     p.add_argument("--qualification")
+    p.add_argument("--acknowledge", action="append", default=[],
+                   help="accept a flagged diagnostic (competing-minima, central-boundary)")
     p.set_defaults(func=cmd_choose)
+
+    p = sub.add_parser("export", help="plan, run and link a spectroscopy export of a choices file")
+    p.add_argument("choices", help="choices file name")
+    p.add_argument("--label", required=True, help="run label and exports/<label>/ name")
+    p.add_argument("--profile", help="execution profile name")
+    p.set_defaults(func=cmd_export)
 
     choice = sub.add_parser("choice", help="reviewed choices")
     csub = choice.add_subparsers(dest="choice_command", required=True)

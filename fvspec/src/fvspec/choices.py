@@ -43,9 +43,21 @@ def _record(path, fid: str) -> dict[str, Any]:
         return json.loads(handle[fid].attrs[RECORD_ATTR])
 
 
+AMBIGUITIES = {
+    "competing-minima": lambda row: bool(row.get("central", {}).get("competing_minima")),
+    "central-boundary": lambda row: bool(row.get("central", {}).get("boundary")),
+}
+"""Diagnostics that make a fit ambiguous: choosing one needs an explicit acknowledgement."""
+
+
+def ambiguities(row: dict[str, Any]) -> list[str]:
+    return [name for name, test in AMBIGUITIES.items() if test(row)]
+
+
 def make_choice(project, scan_selector: str, fid: str, *, reviewer: str,
                 status: str = "chosen", rationale: str | None = None,
-                qualification: str | None = None, parameter: str = "E") -> FitChoice:
+                qualification: str | None = None, parameter: str = "E",
+                acknowledge: list[str] | None = None) -> FitChoice:
     scan = project.run(scan_selector)
     if scan.stage != "scan" or not scan.is_published:
         raise SelectionError(f"{scan_selector!r} is not a published scan run")
@@ -55,6 +67,19 @@ def make_choice(project, scan_selector: str, fid: str, *, reviewer: str,
     if row["status"] not in ELIGIBLE:
         raise SelectionError(f"fit {fid} has status {row['status']!r} "
                              f"({row.get('reason', '')}); only {list(ELIGIBLE)} can be chosen")
+    flagged = ambiguities(row)
+    acknowledged = sorted(set(acknowledge or []))
+    unacknowledged = [a for a in flagged if a not in acknowledged]
+    if unacknowledged:
+        raise SelectionError(f"fit {fid} is ambiguous ({', '.join(unacknowledged)}): acknowledge "
+                             f"it explicitly and give a qualification to choose it")
+    if flagged and not qualification:
+        raise SelectionError(f"fit {fid} is ambiguous ({', '.join(flagged)}): a qualification "
+                             f"is required")
+    extra = sorted(set(acknowledged) - set(flagged))
+    if extra:
+        raise SelectionError(f"fit {fid} does not show {extra}; acknowledge only flagged "
+                             f"diagnostics {flagged}")
     params_entry = scan.artifact("fit-parameters")
     record = _record(scan.artifact_path("fit-parameters", expect_sha256=params_entry["sha256"]),
                      fid)
@@ -69,7 +94,25 @@ def make_choice(project, scan_selector: str, fid: str, *, reviewer: str,
         scan_index_sha256=index_entry["sha256"], fit_parameters_sha256=params_entry["sha256"],
         fit_id=fid, model=row["model"], tmin=row["tmin"], tmax=row["tmax"],
         estimate={"parameter": parameter, "value": estimate["value"],
-                  "error": estimate["error"]})
+                  "error": estimate["error"]}, acknowledged=acknowledged)
+
+
+def make_unset_choice(project, scan_selector: str, level: int, *, reviewer: str,
+                      rationale: str) -> FitChoice:
+    """Record that a scanned level was reviewed and deliberately left unselected."""
+    scan = project.run(scan_selector)
+    if scan.stage != "scan" or not scan.is_published:
+        raise SelectionError(f"{scan_selector!r} is not a published scan run")
+    index = load_index(scan)
+    keys = {r["observable"] for r in index["rows"] if r["level"] == level}
+    if len(keys) != 1:
+        raise SelectionError(f"level {level} has {len(keys)} observables in scan {scan.run_id}")
+    rot = index["rotation"]
+    return FitChoice(observable=keys.pop(), level=level, status="unset", reviewer=reviewer,
+                     rationale=rationale, rotation_run=rot["run_id"],
+                     rotation_artifact_sha256=rot["sha256"], pivot_id=rot["pivot_id"],
+                     scan_run=scan.run_id,
+                     scan_index_sha256=scan.artifact("scan-index")["sha256"])
 
 
 def write_choices(project, name: str, choices: list[FitChoice]) -> Any:
@@ -87,6 +130,9 @@ def write_choices(project, name: str, choices: list[FitChoice]) -> Any:
 
 def resolve_choice(project, choice: FitChoice) -> ResolvedChoice | None:
     if choice.status == "unset":
+        scan = project.run(choice.scan_run)
+        if choice.scan_index_sha256:
+            load_index(scan, expect_sha256=choice.scan_index_sha256)
         return None
     scan = project.run(choice.scan_run)
     if scan.run_id != choice.scan_run:
@@ -108,6 +154,8 @@ def resolve_choice(project, choice: FitChoice) -> ResolvedChoice | None:
     if same and est is not None:
         p = row["parameters"][est.parameter]
         same = p["value"] == est.value and p.get("error") == est.error
+    if same and ambiguities(row) != [a for a in ambiguities(row) if a in choice.acknowledged]:
+        same = False
     if not same:
         raise InputIdentityError(f"choice {choice.observable}: scan row {choice.fit_id} no "
                                  f"longer matches the reviewed window, model or estimate")

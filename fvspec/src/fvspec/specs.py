@@ -258,13 +258,39 @@ class FitMinimizer(StrictModel):
 
 
 class FitScreening(StrictModel):
+    """Which central fits go on to replica fits; the others stay central-only.
+
+    Screening applies to ``apply_to`` (every model when omitted). A screened
+    window keeps its central point estimate and status, with no jackknife error.
+    """
+
+    apply_to: list[str] | None = None
+    min_points: int = Field(default=0, ge=0)
+    """Screen windows with fewer time slices than this."""
     min_Q: float = Field(ge=0, le=1)
-    """Central fits with Q below this are kept central-only (no jackknife error)."""
-    boundary_below: dict[str, float] = {}
-    """A central parameter below this value is a boundary hit (central-only)."""
-    boundary_above: dict[str, float] = {}
+    """Screen central fits with Q below this."""
+    reject_below: dict[str, float] = Field(default_factory=dict)
+    """Screen when a central parameter is below this value."""
+    reject_above: dict[str, float] = Field(default_factory=dict)
+
+
+class FitDiagnostics(StrictModel):
+    """Recorded fit diagnostics; they never change a fit's status by themselves."""
+
+    boundary_below: dict[str, float] = Field(default_factory=dict)
+    """Central boundary flag: a parameter below this value."""
+    boundary_above: dict[str, float] = Field(default_factory=dict)
+    competing_models: list[str] | None = None
+    """Models whose central trials are checked for competing minima (all if omitted)."""
     competing_delta_chi2: float = Field(default=1.0, ge=0)
     competing_delta_E: float = Field(default=0.05, ge=0)
+    replica_boundary_below: dict[str, dict[str, float]] = Field(default_factory=dict)
+    """Per model: count parameters with any replica below this value."""
+    bound_margin: float = Field(default=1e-5, ge=0)
+    """A replica within this of a fit bound counts as a bound hit."""
+    energy_max_relative_error: float = 0.5
+    leading_min_Q: float = 0.05
+    significance: float = 2.0
 
 
 class FitResampling(StrictModel):
@@ -283,21 +309,64 @@ class FitPreset(_Named):
     covariance: FitCovariance
     minimizer: FitMinimizer
     screening: FitScreening
+    diagnostics: FitDiagnostics = FitDiagnostics()
     resampling: FitResampling = FitResampling()
+
+    @model_validator(mode="after")
+    def _known_models(self):
+        for label, names in (("screening.apply_to", self.screening.apply_to),
+                             ("diagnostics.competing_models", self.diagnostics.competing_models)):
+            unknown = sorted(set(names or []) - set(self.models))
+            if not unknown and label.startswith("diagnostics"):
+                unknown = sorted(set(self.diagnostics.replica_boundary_below) - set(self.models))
+            if unknown:
+                raise ValueError(f"{label} names unknown models {unknown}")
+        return self
 
 
 class FitSelect(StrictModel):
     preset: str
     models: list[str] = Field(min_length=1)
+    """Fitted models, in row order within a window."""
+
+
+class ScanBlock(StrictModel):
+    """An extra window grid: every ``tmin`` x ``tmax`` for ``levels`` and ``models``."""
+
+    purpose: str
+    levels: list[int] = Field(min_length=1)
+    tmin: list[int] = Field(min_length=1)
+    tmax: list[int] = Field(min_length=1)
+    models: list[str] | None = None
+    """Subset of the spec's fit models (all when omitted)."""
+
+
+class ScanReuse(StrictModel):
+    """Reuse complete replica fits of earlier scans when the new central agrees.
+
+    A reused fit is copied bitwise from the named published scan run, with its
+    origin recorded. Only fits with the same observable, window, model formula,
+    bounds, normalization, covariance policy and minimizer are candidates.
+    """
+
+    runs: list[str] = Field(min_length=1)
+    delta_chi2: float = Field(gt=0)
+    delta_E: float = Field(gt=0)
 
 
 class ScanSpec(StrictModel):
-    """Fit windows per rotated level (inclusive ``[tmin, tmax]``)."""
+    """Fit windows per rotated level (inclusive ``[tmin, tmax]``).
+
+    Rows run level by level: the main grid (``tmin`` outer, models inner), then
+    each block. A window/model already listed is not repeated.
+    """
 
     levels: list[int] = Field(min_length=1)
     windows: list[list[int]] | None = None
     tmin: list[int] | None = None
     tmax_by_rot: list[int] | None = None
+    blocks: list[ScanBlock] = Field(default_factory=list)
+    reuse: ScanReuse | None = None
 
     @model_validator(mode="after")
     def _grid(self):
@@ -384,6 +453,8 @@ class FitChoice(StrictModel):
     tmin: int | None = None
     tmax: int | None = None
     estimate: ChoiceEstimate | None = None
+    acknowledged: list[str] = Field(default_factory=list)
+    """Diagnostics the reviewer accepted explicitly (e.g. ``competing-minima``)."""
 
     @model_validator(mode="after")
     def _complete(self):

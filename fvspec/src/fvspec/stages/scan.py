@@ -9,14 +9,16 @@ recipe through the shared slat fitting machinery:
    correlated covariance, and **reject before minimizing** unless the
    objective's whitening is a full-rank Cholesky;
 3. run every central seed, keep failures, rank returned trials by raw chi^2;
-4. screen: no dof, failed seeds, boundary hits or ``Q < min_Q`` stay
-   central-only (status and point estimate, no jackknife error);
-5. otherwise fit the full sample from the best seed (slot 0) and every replica
-   from it (``prepare_resampled`` → ``fit_indices`` → ``assemble_resampled``),
+4. screen (per the preset's rules): screened windows stay central-only, with
+   a status and point estimate but no jackknife error;
+5. reuse a complete fit of an earlier scan, copied bitwise with its origin,
+   when the frozen reuse rule accepts this run's central optimum; otherwise
+6. fit the full sample from the best seed (slot 0) and every replica from it
+   (``prepare_resampled`` → ``fit_indices`` → ``assemble_resampled``),
    keeping each replica's success flag and message;
-6. write the slat parameter samplings and per-replica records, plus fvspec's
+7. write the slat parameter samplings and per-replica records, plus fvspec's
    own fit record (central success, covariance policy, per-replica status) as
-   a group attribute, and a compact scan index.
+   a group attribute, and a compact scan index with recorded diagnostics.
 
 A replica failure keeps its slot and cause and withholds the jackknife error.
 Fit records never rely on ``FitResult.from_hdf5`` counts.
@@ -24,6 +26,7 @@ Fit records never rely on ``FitResult.from_hdf5`` counts.
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -39,6 +42,7 @@ from .common import _Checks, _clean, _now, finish_report, run_attempt, validate_
 
 INDEX_SCHEMA = "fvspec.scan-index/1"
 RECORD_ATTR = "fvspec_fit_record"
+REUSE_ATTR = "fvspec_reused_from"
 STATUSES = ("complete", "replica-failures", "central-not-converged", "central-only",
             "insufficient-dof", "rejected-covariance", "nonpositive-normalization",
             "failed-central")
@@ -49,10 +53,22 @@ def fit_id(level: int, model: str, tmin: int, tmax: int) -> str:
     return f"rot{level}-{model}-{tmin}-{tmax}"
 
 
+def values_key(name: str) -> str:
+    return f"<MCObservable><Info>{name} 0 n re<|Info><|MCObservable>"
+
+
 def settings_fingerprint(preset: dict[str, Any], model: str) -> str:
+    keys = ("normalization", "covariance", "minimizer", "screening", "diagnostics", "resampling",
+            "q_definition")
     return digest_value({"model": preset["models"][model],
-                         **{k: preset[k] for k in ("normalization", "covariance", "minimizer",
-                                                   "screening", "resampling", "q_definition")}})
+                         **{k: preset.get(k) for k in keys}})
+
+
+def reuse_fingerprint(preset: dict[str, Any], model: str) -> str:
+    """Settings a reused fit must share: everything that shapes a replica fit but seeds."""
+    spec = {k: v for k, v in preset["models"][model].items() if k != "seeds"}
+    return digest_value({"model": spec, **{k: preset[k] for k in ("normalization", "covariance",
+                                                                   "minimizer")}})
 
 
 def jackknife_error(values: np.ndarray) -> float:
@@ -74,16 +90,116 @@ def _whitening(fit):
     return fit.objective.whitening
 
 
-def _boundary(params: dict[str, float], screening: dict[str, Any]) -> list[str]:
-    hits = [f"{k}<{v}" for k, v in screening["boundary_below"].items()
-            if k in params and params[k] < v]
-    hits += [f"{k}>{v}" for k, v in screening["boundary_above"].items()
-             if k in params and params[k] > v]
+def _hits(params: dict[str, float], below: dict[str, float], above: dict[str, float]) -> list[str]:
+    hits = [f"{k}<{v}" for k, v in below.items() if k in params and params[k] < v]
+    hits += [f"{k}>{v}" for k, v in above.items() if k in params and params[k] > v]
     return hits
 
 
+def _screen_reasons(row: dict[str, Any], preset: dict[str, Any]) -> list[str]:
+    rules = preset["screening"]
+    if rules.get("apply_to") is not None and row["model"] not in rules["apply_to"]:
+        return []
+    central = row["central"]
+    reasons = []
+    points = len(row["times"])
+    if points < rules.get("min_points", 0):
+        reasons.append(f"{points} points < {rules['min_points']}")
+    hits = _hits(central["params"], rules.get("reject_below", {}), rules.get("reject_above", {}))
+    if hits:
+        reasons.append(f"central bound {hits}")
+    if central["Q"] < rules["min_Q"]:
+        reasons.append(f"Q={central['Q']:.3g} < {rules['min_Q']}")
+    return reasons
+
+
+def diagnostics(row: dict[str, Any], arrays: dict[str, np.ndarray],
+                preset: dict[str, Any]) -> dict[str, Any]:
+    """Recorded post-fit diagnostics of a resampled row (archived MDWF definitions)."""
+    d = preset.get("diagnostics") or {}
+    spec = preset["models"][row["model"]]
+    names = spec["params"]
+    margin = d.get("bound_margin", 1e-5)
+    sig = d.get("significance", 2.0)
+    params = row["parameters"]
+    central = row["central"]["params"]
+    complete = row["status"] == "complete"
+    out: dict[str, Any] = {}
+    out["bound_counts"] = {n: int(np.sum((arrays[n][1:] < spec["bounds"][n][0] + margin)
+                                         | (arrays[n][1:] > spec["bounds"][n][1] - margin)))
+                           for n in names}
+    out["replica_boundary_count"] = int(sum(
+        bool(np.any(arrays[n][1:] < v))
+        for n, v in d.get("replica_boundary_below", {}).get(row["model"], {}).items()
+        if n in arrays))
+
+    def err(n):
+        return params[n].get("error")
+
+    def resolved(n):
+        return err(n) is not None and params[n]["value"] > sig * err(n)
+
+    e_err = err("E")
+    out["energy_constrained"] = bool(
+        complete and row["central"]["success"] and out["bound_counts"]["E"] == 0
+        and e_err is not None and e_err < d.get("energy_max_relative_error", .5)
+        * params["E"]["value"])
+    out["leading_candidate"] = bool(
+        out["energy_constrained"] and not row["central"].get("competing_minima", False) and resolved("A")
+        and row["central"]["Q"] > d.get("leading_min_Q", .05))
+    identifiable = (not row["central"].get("boundary", False)
+                    and not row["central"].get("competing_minima", False)
+                    and complete and out["replica_boundary_count"] == 0
+                    and all(err(n) is not None and np.isfinite(err(n)) for n in names)
+                    and e_err < params["E"]["value"])
+    if "gap" in names:
+        out["both_states_resolved"] = bool(out["leading_candidate"]
+                                           and not any(out["bound_counts"].values())
+                                           and resolved("B") and resolved("gap"))
+        identifiable = bool(identifiable and err("gap") < central["gap"]
+                            and err("B") < central["B"])
+    out["identifiable"] = bool(identifiable)
+    return out
+
+
+class ReuseSources:
+    """Complete fits of earlier published scans, keyed by observable and window."""
+
+    def __init__(self, run: RunHandle, entries: list[dict[str, Any]]):
+        self.rows: dict[tuple, list[tuple[dict, dict]]] = {}
+        for entry in entries:
+            for kind, a in entry["artifacts"].items():
+                digest = file_digest(Path(a["path"]))
+                if digest != a["sha256"]:
+                    raise InputIdentityError(f"reuse source {entry['run_id']} {kind} digest "
+                                             f"{digest} differs from frozen {a['sha256']}")
+            source = run.project.run(entry["run_id"])
+            preset = source.resolved()["science"]["preset"]
+            index = json.loads(Path(entry["artifacts"]["scan-index"]["path"]).read_text())
+            for row in index["rows"]:
+                if row["status"] != "complete" or "hdf5" not in row:
+                    continue
+                key = (row["observable"], row["tmin"], row["tmax"], row["model"],
+                       reuse_fingerprint(preset, row["model"]))
+                self.rows.setdefault(key, []).append((entry, row))
+
+    def find(self, row: dict[str, Any], preset: dict[str, Any],
+             rule: dict[str, Any]) -> tuple[dict, dict] | None:
+        key = (row["observable"], row["tmin"], row["tmax"], row["model"],
+               reuse_fingerprint(preset, row["model"]))
+        central = row["central"]
+        for entry, source in self.rows.get(key, []):
+            dchi2 = abs(source["central"]["chi2"] - central["chi2"])
+            de = abs(source["central"]["params"]["E"] - central["params"]["E"])
+            if dchi2 < rule["delta_chi2"] and de < rule["delta_E"]:
+                return entry, source
+        return None
+
+
 def fit_window(series, *, level: int, key: str, model: str, preset: dict[str, Any],
-               tmin: int, tmax: int, T: int, n_resamplings: int, params_file: Path | None = None,
+               tmin: int, tmax: int, T: int, n_resamplings: int, purpose: str = "main",
+               reuse: tuple[ReuseSources, dict[str, Any]] | None = None,
+               params_file: Path | None = None,
                records_file: Path | None = None) -> tuple[dict[str, Any], dict | None]:
     """Fit one window; return its index row and (for resampled fits) the arrays."""
     from scipy.stats import chi2 as chi2_dist
@@ -98,7 +214,7 @@ def fit_window(series, *, level: int, key: str, model: str, preset: dict[str, An
     row: dict[str, Any] = {
         "fit_id": fid, "level": level, "observable": key, "component": "real",
         "kind": "diagonal", "model": model, "tmin": tmin, "tmax": tmax, "times": times,
-        "params": names, "dof": len(times) - len(names),
+        "purpose": purpose, "params": names, "dof": len(times) - len(names),
         "settings_fingerprint": settings_fingerprint(preset, model),
         "covariance_policy": {"kind": preset["covariance"]["kind"],
                               "whitening": preset["covariance"]["whitening"]},
@@ -155,24 +271,33 @@ def fit_window(series, *, level: int, key: str, model: str, preset: dict[str, An
         row.update(status="failed-central", reason="all central seeds raised")
         return row, None
     best = returned[0]
-    screen = preset["screening"]
+    diag = preset.get("diagnostics") or {}
     q = float(chi2_dist.sf(best["chi2"], row["dof"]))
-    competing = [t["seed"] for t in returned[1:]
-                 if t["chi2"] - best["chi2"] < screen["competing_delta_chi2"]
-                 and abs(t["params"]["E"] - best["params"]["E"]) > screen["competing_delta_E"]]
-    boundary = _boundary(best["params"], screen)
+    competing_models = diag.get("competing_models")
+    checks_competing = competing_models is None or model in competing_models
+    competing = [t["seed"] for t in returned[1:] if checks_competing
+                 and t["chi2"] - best["chi2"] < diag.get("competing_delta_chi2", 1.0)
+                 and abs(t["params"]["E"] - best["params"]["E"])
+                 > diag.get("competing_delta_E", .05)]
+    boundary = _hits(best["params"], diag.get("boundary_below", {}),
+                     diag.get("boundary_above", {}))
     row["central"] = {"best_seed": best["seed"], "chi2": best["chi2"],
                       "chi2_per_dof": best["chi2"] / row["dof"], "Q": q,
                       "success": best["success"], "params": best["params"],
-                      "competing_seeds": competing, "boundary": boundary}
-    reasons = []
-    if boundary:
-        reasons.append(f"boundary {boundary}")
-    if q < screen["min_Q"]:
-        reasons.append(f"Q={q:.3g} < {screen['min_Q']}")
+                      "seed_chi2": [t["chi2"] for t in returned],
+                      "seed_energies": [t["params"]["E"] for t in returned],
+                      "competing_minima": bool(competing), "competing_seeds": competing,
+                      "boundary": bool(boundary), "boundary_hits": boundary}
+    reasons = _screen_reasons(row, preset)
     if reasons:
         row.update(status="central-only", reason="; ".join(reasons) + "; no jackknife error")
         return row, None
+
+    if reuse is not None:
+        sources, rule = reuse
+        found = sources.find(row, preset, rule)
+        if found is not None:
+            return _reuse_row(row, found, preset, params_file, records_file)
 
     central = fit.prepare_resampled(x0=best["params"], blas_threads=1, omp_threads=1)
     n = int(n_resamplings)
@@ -198,16 +323,12 @@ def fit_window(series, *, level: int, key: str, model: str, preset: dict[str, An
         "error_available": complete,
     }
     row["parameters"] = parameters
-    row["derived"] = {}
-    if "gap" in names:
-        upper = arrays["E"] + arrays["gap"]
-        row["derived"]["E1"] = {"value": float(upper[0]),
-                                **({"error": jackknife_error(upper)} if complete else {})}
     row["status"] = ("complete" if complete else
                      "central-not-converged" if not central.success else "replica-failures")
     if row["status"] != "complete":
         row["reason"] = ("slot-0 fit did not converge" if not central.success else
                          f"{len(failed)} replica fit(s) failed: jackknife error withheld")
+    _derive(row, arrays, preset)
     fit_record = {"schema": "fvspec.fit-record/1", "fit_id": fid, "status": row["status"],
                   "central_success": bool(best["success"]), "slot0_success": bool(central.success),
                   "covariance_policy": row["covariance_policy"],
@@ -226,6 +347,66 @@ def fit_window(series, *, level: int, key: str, model: str, preset: dict[str, An
                        "group": fid}
     return row, {"arrays": arrays, "success": success, "batch_params": np.asarray(batch.params),
                  "fit_record": fit_record}
+
+
+def _derive(row: dict[str, Any], arrays: dict[str, np.ndarray], preset: dict[str, Any]) -> None:
+    row["derived"] = {}
+    if "gap" in arrays:
+        upper = arrays["E"] + arrays["gap"]
+        row["derived"]["E1"] = {"value": float(upper[0]),
+                                **({"error": jackknife_error(upper)}
+                                   if row["status"] == "complete" else {})}
+    row["diagnostics"] = diagnostics(row, arrays, preset)
+
+
+def _init_like(src, dst) -> None:
+    """Give a new destination file the source's file-level metadata (Sigmond ``Info``)."""
+    if len(dst.keys()) or len(dst.attrs):
+        return
+    for name, value in src.attrs.items():
+        dst.attrs[name] = value
+    if "Info" in src:
+        src.copy(src["Info"], dst, name="Info")
+
+
+def _reuse_row(row: dict[str, Any], found: tuple[dict, dict], preset: dict[str, Any],
+               params_file: Path | None, records_file: Path | None):
+    """Copy a complete source fit bitwise into this run; keep this run's central as a check."""
+    import h5py
+
+    entry, source = found
+    out = copy.deepcopy(source)
+    this_central = row["central"]
+    fid = row["fit_id"]
+    origin = {"run_id": entry["run_id"], "fit_id": source["fit_id"],
+              "group": source["hdf5"]["group"],
+              "scan_index_sha256": entry["artifacts"]["scan-index"]["sha256"],
+              "fit_parameters_sha256": entry["artifacts"]["fit-parameters"]["sha256"],
+              "fit_records_sha256": entry["artifacts"]["fit-records"]["sha256"]}
+    out.update(fit_id=fid, purpose=row["purpose"],
+               settings_fingerprint=row["settings_fingerprint"], reused_from=origin,
+               reuse_check={"central": this_central,
+                            "delta_chi2": abs(source["central"]["chi2"] - this_central["chi2"]),
+                            "delta_E": abs(source["central"]["params"]["E"]
+                                           - this_central["params"]["E"])})
+    group = source["hdf5"]["group"]
+    with (h5py.File(entry["artifacts"]["fit-parameters"]["path"], "r") as src,
+          h5py.File(params_file, "a") as dst):
+        _init_like(src, dst)
+        src.copy(src[group], dst, name=fid)
+        dst[fid].attrs[REUSE_ATTR] = json.dumps(origin)
+        record = json.loads(dst[fid].attrs[RECORD_ATTR])
+        arrays = {n: dst[fid]["Values"][values_key(n)][:] for n in out["params"]}
+    with (h5py.File(entry["artifacts"]["fit-records"]["path"], "r") as src,
+          h5py.File(records_file, "a") as dst):
+        _init_like(src, dst)
+        src.copy(src[group], dst, name=fid)
+        success = dst[fid]["Success"][:]
+        batch_params = dst[fid]["Params"][:]
+    out["hdf5"] = {"parameters": params_file.name, "records": records_file.name, "group": fid}
+    _derive(out, {n: np.asarray(v, dtype=float) for n, v in arrays.items()}, preset)
+    return out, {"arrays": arrays, "success": success, "batch_params": batch_params,
+                 "fit_record": record, "reused": origin}
 
 
 def _settings_record(value: Any) -> Any:
@@ -247,7 +428,8 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
 
     manifest = run.manifest
     science = run.resolved()["science"]
-    (entry,) = manifest["inputs"]
+    entry = next(i for i in manifest["inputs"] if i["role"] == "rotation")
+    reuse_entries = [i for i in manifest["inputs"] if i["role"] == "reuse"]
     path = Path(entry["locator"])
     digest = file_digest(path)
     if digest != entry["sha256"]:
@@ -256,6 +438,9 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
     preset = science["preset"]
     T = int(science["ensemble"]["T"])
     n_res = int(science["sampling"]["num_resamplings"])
+    reuse = None
+    if science.get("reuse"):
+        reuse = (ReuseSources(run, reuse_entries), science["reuse"]["rule"])
     art = attempt.artifacts
     params_file, records_file = art / "fit_parameters.hdf5", art / "fit_records.hdf5"
     index = SigmondLoader(str(path), group=entry["group"]).correlators
@@ -267,15 +452,14 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
         checks.equal(f"rot{obs['level']}_pivot_binding",
                      matrix.bindings[op.coordinate].pivot_id, entry["pivot_id"])
         series = matrix.correlator(op, op).to_real()
-        for tmin, tmax in obs["windows"]:
-            for model in science["models"]:
-                row, extra = fit_window(series, level=obs["level"], key=obs["key"], model=model,
-                                        preset=preset, tmin=tmin, tmax=tmax, T=T,
-                                        n_resamplings=n_res,
-                                        params_file=params_file, records_file=records_file)
-                rows.append(row)
-                if extra is not None:
-                    arrays[row["fit_id"]] = extra
+        for f in obs["fits"]:
+            row, extra = fit_window(series, level=obs["level"], key=obs["key"], model=f["model"],
+                                    preset=preset, tmin=f["tmin"], tmax=f["tmax"], T=T,
+                                    n_resamplings=n_res, purpose=f["purpose"], reuse=reuse,
+                                    params_file=params_file, records_file=records_file)
+            rows.append(row)
+            if extra is not None:
+                arrays[row["fit_id"]] = extra
     defaults = algorithm_settings(preset["minimizer"]["algorithm"])
     index_doc = {
         "schema": INDEX_SCHEMA, "run_id": run.run_id, "created": _now(),
@@ -284,6 +468,7 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
                       "options": preset["minimizer"]["options"],
                       "library_defaults": _settings_record(defaults)},
         "q_definition": preset["q_definition"],
+        "reuse": science.get("reuse"),
         "rows": _clean(rows),
     }
     index_file = art / "scan_index.json"
@@ -293,26 +478,29 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
     reread = json.loads(index_file.read_text())
     checks.equal("index_roundtrip", reread["rows"], index_doc["rows"])
     checks.equal("statuses_known", sorted({r["status"] for r in rows} - set(STATUSES)), [])
+    checks.equal("fit_ids_unique", len({r["fit_id"] for r in rows}), len(rows))
     for row in rows:
         fid = row["fit_id"]
-        if "covariance" in row and row["status"] not in ("rejected-covariance",):
+        if "covariance" in row and row["status"] != "rejected-covariance":
             checks.equal(f"{fid}:strict_cholesky",
                          [row["covariance"]["whitening_source"], row["covariance"]["rank"]],
                          ["cholesky", len(row["times"])])
         if fid not in arrays:
-            checks.equal(f"{fid}:no_error_without_replicas", "error" in json.dumps(
-                row.get("parameters", {})), False)
+            checks.equal(f"{fid}:no_error_without_replicas", "parameters" in row, False)
             continue
         extra = arrays[fid]
         with h5py.File(params_file, "r") as handle:
             group = handle[fid]
             for name, values in extra["arrays"].items():
-                stored = group["Values"][f"<MCObservable><Info>{name} 0 n re<|Info><|MCObservable>"][:]
-                checks.exact(f"{fid}:{name}_params_roundtrip", stored, values)
+                checks.exact(f"{fid}:{name}_params_roundtrip", group["Values"][values_key(name)][:],
+                             values)
             checks.equal(f"{fid}:param_order", [str(x) for x in group.attrs["ParamOrder"]],
                          row["params"])
             checks.equal(f"{fid}:fit_record_attr", json.loads(group.attrs[RECORD_ATTR]),
                          extra["fit_record"])
+            if "reused" in extra:
+                checks.equal(f"{fid}:reuse_attr", json.loads(group.attrs[REUSE_ATTR]),
+                             extra["reused"])
         with h5py.File(records_file, "r") as handle:
             group = handle[fid]
             checks.exact(f"{fid}:records_success", group["Success"][:], extra["success"])
@@ -321,13 +509,15 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
                          list(range(1, len(extra["success"]) + 1)))
         for name, estimate in row["parameters"].items():
             if "error" in estimate:
+                checks.close(f"{fid}:{name}_jackknife_error", jackknife_error(
+                    np.asarray(extra["arrays"][name], dtype=float)), estimate["error"], tol=0.0)
                 checks.close(f"{fid}:{name}_jackknife_error_vs_library", estimate["error"],
                              estimate["library_error"], tol=1e-10)
         checks.equal(f"{fid}:error_iff_complete",
                      row["status"] == "complete",
                      all("error" in e for e in row["parameters"].values()))
 
-    upstream = [entry["identity_digest"]]
+    upstream = [i["identity_digest"] for i in manifest["inputs"]]
 
     def artifact(kind, file, **extra):
         return {"kind": kind, "path": file.relative_to(run.paths.root).as_posix(),
@@ -344,11 +534,13 @@ def _compute(run: RunHandle, attempt: AttemptPaths) -> tuple[list[dict], dict[st
     counts: dict[str, int] = {}
     for row in rows:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
+    counts["reused"] = sum("reused_from" in r for r in rows)
     validation = {
         "schema_version": 1, "run_id": run.run_id, "attempt_id": attempt.id,
-        "scope": "scan: strict covariance, central trials, replica fits, HDF5 and index round trip",
-        "inputs": [{"name": entry["name"], "sha256": digest,
-                    "verified": "artifact-digest-at-execution"}],
+        "scope": "scan: strict covariance, central trials, replica fits, reuse, HDF5 and index "
+                 "round trip",
+        "inputs": [{"name": i["name"], "sha256": i["sha256"],
+                    "verified": "artifact-digest-at-execution"} for i in manifest["inputs"]],
         "counts": counts,
         "checks": _clean(checks.items),
         "validated": _now(),
@@ -377,7 +569,7 @@ def find_row(index: dict[str, Any], fid: str) -> dict[str, Any]:
         from ..errors import SelectionError
 
         raise SelectionError(f"fit {fid!r}: {len(rows)} rows in scan index "
-                             f"(available: {[r['fit_id'] for r in index['rows']]})")
+                             f"(first available: {[r['fit_id'] for r in index['rows']][:10]})")
     return rows[0]
 
 
@@ -389,21 +581,26 @@ def validate_published(run: RunHandle) -> dict[str, Any]:
     if not run.is_published:
         return finish_report(run, report)
     index = load_index(run)
-    entry = run.manifest["inputs"][0]
+    entry = next(i for i in run.manifest["inputs"] if i["role"] == "rotation")
     check("index_rotation", index["rotation"]["sha256"] == entry["sha256"]
           and index["rotation"]["pivot_id"] == entry["pivot_id"])
     resampled = [r for r in index["rows"] if "resampled" in r]
     if resampled:
         params = run.artifact_path("fit-parameters")
+        bad = []
         with h5py.File(params, "r") as handle:
             for row in resampled:
-                record = json.loads(handle[row["fit_id"]].attrs[RECORD_ATTR])
-                values = handle[row["fit_id"]]["Values"]
-                e = values["<MCObservable><Info>E 0 n re<|Info><|MCObservable>"][:]
+                group = handle[row["fit_id"]]
+                record = json.loads(group.attrs[RECORD_ATTR])
+                e = group["Values"][values_key("E")][:]
                 ok = (record["status"] == row["status"]
                       and record["replica_success"] == row["resampled"]["replica_success"]
                       and e[0] == row["parameters"]["E"]["value"])
                 if row["status"] == "complete":
-                    ok = ok and abs(jackknife_error(e) - row["parameters"]["E"]["error"]) <= 1e-14
-                check(f"{row['fit_id']}:record", ok)
+                    ok = ok and jackknife_error(e) == row["parameters"]["E"]["error"]
+                if "reused_from" in row:
+                    ok = ok and json.loads(group.attrs[REUSE_ATTR]) == row["reused_from"]
+                if not ok:
+                    bad.append(row["fit_id"])
+        check("fit_records", not bad, rows=len(resampled), mismatched=bad)
     return finish_report(run, report)

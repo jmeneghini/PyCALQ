@@ -28,6 +28,7 @@ class ResolvedScan:
     science: dict[str, Any]
     rotation_input: dict[str, Any]
     coverage: dict[str, Any] = field(default_factory=dict)
+    reuse_inputs: list[dict[str, Any]] = field(default_factory=list)
 
     stage = "scan"
 
@@ -40,14 +41,16 @@ class ResolvedScan:
         return list(dict.fromkeys([self.spec_path, self.basis_path, self.preset_path]))
 
     def input_records(self) -> list[dict[str, Any]]:
-        return [self.rotation_input]
+        return [self.rotation_input, *self.reuse_inputs]
 
     def manifest_inputs(self) -> list[dict[str, Any]]:
         r = self.rotation_input
-        return [{k: r[k] for k in ("role", "name", "locator", "group", "sha256", "identity_digest",
-                                   "verification", "data", "artifact", "run_id", "pivot_id")}
-                | ({"sample_ids_sha256": r["sample_ids_sha256"]} if r.get("sample_ids_sha256")
-                   else {})]
+        rotation = ({k: r[k] for k in ("role", "name", "locator", "group", "sha256",
+                                       "identity_digest", "verification", "data", "artifact",
+                                       "run_id", "pivot_id")}
+                    | ({"sample_ids_sha256": r["sample_ids_sha256"]}
+                       if r.get("sample_ids_sha256") else {}))
+        return [rotation, *self.reuse_inputs]
 
     def manifest_extra(self) -> dict[str, Any]:
         obs = self.science["observables"]
@@ -55,7 +58,8 @@ class ResolvedScan:
                              "artifact_sha256": self.rotation_input["sha256"],
                              "pivot_id": self.rotation_input["pivot_id"]},
                 "observables": [o["key"] for o in obs],
-                "fits": sum(len(o["windows"]) * len(self.science["models"]) for o in obs)}
+                "fits": sum(len(o["fits"]) for o in obs),
+                "reuse_runs": [r["run_id"] for r in self.reuse_inputs]}
 
 
 def _rotation_settings(spec: AnalysisSpec, basis) -> dict[str, Any]:
@@ -125,21 +129,30 @@ def resolve_scan(project, spec_selector: str, rotation_selector: str) -> Resolve
         raise InputIdentityError(f"rotation artifact {path} digest {digest} differs from published "
                                  f"{entry['sha256']}")
     operators, times = entry["operators"], [int(t) for t in entry["times"]]
+    for block in spec.scan.blocks:
+        unknown = sorted(set(block.models or []) - set(spec.fit.models))
+        if unknown:
+            raise ResolutionError(f"scan block {block.purpose!r} models {unknown} are not in "
+                                  f"[fit].models {spec.fit.models}")
     observables = []
-    for level in spec.scan.levels:
+    levels = list(dict.fromkeys([*spec.scan.levels,
+                                 *(lv for b in spec.scan.blocks for lv in b.levels)]))
+    for level in levels:
         if level >= len(operators):
             raise ResolutionError(f"level {level} exceeds the {len(operators)} rotated operators")
-        try:
-            windows = spec.scan.windows_for(level)
-        except ValueError as exc:
-            raise ResolutionError(str(exc)) from exc
-        for tmin, tmax in windows:
+        fits = _fits_for(spec, level)
+        for f in fits:
+            tmin, tmax = f["tmin"], f["tmax"]
+            if not 0 <= tmin < tmax:
+                raise ResolutionError(f"level {level} window [{tmin},{tmax}] is not tmin < tmax")
             missing = [t for t in range(tmin, tmax + 1) if t not in times]
             if missing:
                 raise ResolutionError(f"level {level} window [{tmin},{tmax}]: times {missing} are "
                                       f"not in the rotated artifact")
         observables.append({"level": level, "key": operators[level], "component": "real",
-                            "kind": "diagonal", "windows": [list(w) for w in windows]})
+                            "kind": "diagonal", "fits": fits})
+    reuse_inputs = [_reuse_input(project, sel, entry["sha256"])
+                    for sel in (spec.scan.reuse.runs if spec.scan.reuse else [])]
 
     preset_record = _preset_record(preset, spec.fit.models)
     science = {
@@ -155,6 +168,11 @@ def resolve_scan(project, spec_selector: str, rotation_selector: str) -> Resolve
         "observables": observables,
         "models": spec.fit.models,
         "preset": preset_record,
+        "reuse": None if spec.scan.reuse is None else {
+            "rule": {"delta_chi2": spec.scan.reuse.delta_chi2,
+                     "delta_E": spec.scan.reuse.delta_E,
+                     "compare": "this run's best central trial vs the source fit's central"},
+            "runs": [{k: r[k] for k in ("run_id", "sha256", "artifacts")} for r in reuse_inputs]},
     }
     identity = {"run_id": rotation.run_id, "artifact": "rotated-samplings",
                 "sha256": entry["sha256"], "pivot_id": entry["pivot_id"]}
@@ -168,4 +186,61 @@ def resolve_scan(project, spec_selector: str, rotation_selector: str) -> Resolve
         "operators": operators, "times": times,
     }
     return ResolvedScan(spec, spec_path, basis_path, preset_path, science, rotation_input,
-                        coverage={"times": times})
+                        coverage={"times": times}, reuse_inputs=reuse_inputs)
+
+
+def _fits_for(spec: AnalysisSpec, level: int) -> list[dict[str, Any]]:
+    """Ordered, de-duplicated fits of one level: main grid, then blocks."""
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[int, int, str]] = set()
+
+    def add(tmin: int, tmax: int, model: str, purpose: str) -> None:
+        if (tmin, tmax, model) not in seen:
+            seen.add((tmin, tmax, model))
+            rows.append({"tmin": int(tmin), "tmax": int(tmax), "model": model,
+                         "purpose": purpose})
+
+    if level in spec.scan.levels:
+        try:
+            windows = spec.scan.windows_for(level)
+        except ValueError as exc:
+            raise ResolutionError(str(exc)) from exc
+        for tmin, tmax in windows:
+            for model in spec.fit.models:
+                add(tmin, tmax, model, "main")
+    for block in spec.scan.blocks:
+        if level in block.levels:
+            for tmin in block.tmin:
+                for tmax in block.tmax:
+                    for model in block.models or spec.fit.models:
+                        add(tmin, tmax, model, block.purpose)
+    return rows
+
+
+def _reuse_input(project, selector: str, rotation_sha256: str) -> dict[str, Any]:
+    run = project.run(selector)
+    if not run.is_frozen or run.stage != "scan" or not run.is_published:
+        raise RunStateError(f"reuse source {selector!r} is not a published scan run")
+    if not run.results["validation"]["passed"]:
+        raise RunStateError(f"reuse source {run.run_id} did not pass validation")
+    rotation = run.resolved()["science"]["rotation"]
+    if rotation["sha256"] != rotation_sha256:
+        raise ResolutionError(f"reuse source {run.run_id} fitted rotation artifact "
+                              f"{rotation['sha256']}, not {rotation_sha256}")
+    artifacts = {}
+    for kind in ("scan-index", "fit-parameters", "fit-records"):
+        a = run.artifact(kind)
+        path = run.paths.root / a["path"]
+        digest = file_digest(path)
+        if digest != a["sha256"]:
+            raise InputIdentityError(f"reuse source {run.run_id} {kind} digest {digest} differs "
+                                     f"from published {a['sha256']}")
+        artifacts[kind] = {"path": str(path), "sha256": digest}
+    index = artifacts["scan-index"]
+    identity = {"run_id": run.run_id, "artifacts": {k: v["sha256"] for k, v in artifacts.items()}}
+    return {"role": "reuse", "name": run.label or run.run_id, "run_id": run.run_id,
+            "artifact": "scan-index", "locator": index["path"], "group": None,
+            "sha256": index["sha256"],
+            "identity_digest": digest_value({"schema": "fvspec.reuse-identity/1", **identity}),
+            "verification": "artifact-digests-computed-at-plan", "data": "scan",
+            "artifacts": artifacts}

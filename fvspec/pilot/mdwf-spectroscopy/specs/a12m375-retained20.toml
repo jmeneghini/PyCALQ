@@ -1,7 +1,10 @@
 # a12m375 retained20 rotation (milestone 1). Settings reproduce A/gevp/config.json:
 # complex fixed full-sample SinglePivot, (td, t0, tN) = (8, 4, 4), cut 1/150, alarm -5/150.
-# [fit]/[scan]: ROT 0 forward two-exponential windows of the archived primary scan
-# (five central seeds); plan with --through scan --rotation RUN.
+# [fit]/[scan]: the archived primary two-exponential scan (fit_scans/two_exp_primary):
+# all 14 ROT levels, starts 3-8, per-ROT endpoints, four forms, plus the endpoint grid.
+# Complete early fits are reused from the published early-grid scan labelled
+# "full-early" under the archived rule (dchi2 < 0.01, dE < 0.005).
+# Plan with --through scan --rotation RUN.
 schema_version = 1
 name = "a12m375-retained20-primary"
 
@@ -51,8 +54,21 @@ upper_triangle_only = true
 
 [fit]
 preset = "two-exp-primary"
-models = ["forward2"]
+models = ["forward1", "symmetric1", "forward2", "symmetric2"]
 
 [scan]
-levels = [0]
-windows = [[3, 14], [5, 14]]
+levels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+tmin = [3, 4, 5, 6, 7, 8]
+tmax_by_rot = [14, 14, 14, 12, 14, 14, 14, 14, 14, 14, 14, 12, 12, 14]
+
+[[scan.blocks]]
+purpose = "endpoint"
+levels = [0, 1, 2, 3, 4, 9, 11, 12, 13]
+tmin = [4, 5]
+tmax = [12, 14, 16]
+models = ["forward2", "symmetric2"]
+
+[scan.reuse]
+runs = ["full-early"]
+delta_chi2 = 0.01
+delta_E = 0.005

@@ -26,7 +26,7 @@ formula = "A*exp(-E*(t-t0))"
 params = ["A", "E"]
 bounds = {{ A = [0.0, 5.0], E = [0.005, 3.0] }}
 initial = {{ A = 1.0, E = 0.5 }}
-seeds = [{{ A = 1.0, E = 0.3 }}, {{ A = 1.0, E = 0.7 }}]
+seeds = {seeds1}
 
 [models.forward2]
 form = "forward2"
@@ -49,15 +49,24 @@ options = {{ stopping_maxfun = 800 }}
 
 [screening]
 min_Q = {min_q}
-boundary_below = {{ E = 0.0101, gap = 0.0101, A = 1e-5, B = 1e-5 }}
+{screening_extra}
+
+[diagnostics]
+boundary_below = {boundary_below}
 boundary_above = {{ E = 2.99, gap = 2.99 }}
+competing_models = ["forward2"]
+replica_boundary_below = {{ forward1 = {{ E = 0.0051 }}, forward2 = {{ E = 0.0051, gap = 0.0101, A = 1e-5, B = 1e-5 }} }}
 """
 
 
 def add_scan(root, name="scan", *, windows="[[1, 8], [5, 6]]", levels="[0]", min_q=0.001,
-             models='["forward1", "forward2"]', td=4):
+             models='["forward1", "forward2"]', td=4, screening_extra="", extra="",
+             seeds1="[{ A = 1.0, E = 0.3 }, { A = 1.0, E = 0.7 }]",
+             boundary_below="{ E = 0.0101, gap = 0.0101, A = 1e-5, B = 1e-5 }"):
     (root / "configs" / "fit").mkdir(parents=True, exist_ok=True)
-    (root / "configs" / "fit" / f"{name}.toml").write_text(PRESET.format(name=name, min_q=min_q))
+    (root / "configs" / "fit" / f"{name}.toml").write_text(PRESET.format(
+        name=name, min_q=min_q, screening_extra=screening_extra, seeds1=seeds1,
+        boundary_below=boundary_below))
     text = (root / "specs" / "rotate.toml").read_text()
     text = text.replace('name = "fixture-rotate"', f'name = "fixture-{name}"')
     text = text.replace("td = 4", f"td = {td}")
@@ -69,7 +78,7 @@ def add_scan(root, name="scan", *, windows="[[1, 8], [5, 6]]", levels="[0]", min
         [scan]
         levels = {levels}
         windows = {windows}
-        """)
+        """) + textwrap.dedent(extra)
     (root / "specs" / f"{name}.toml").write_text(text)
     return f"specs/{name}.toml"
 
@@ -233,3 +242,105 @@ def test_replica_failure_withholds_error(rotated, monkeypatch):
     with pytest.raises(SelectionError, match="replica-failures"):
         make_choice(Project(rotated), "replicafail", row["fit_id"], reviewer="t")
     assert np.isfinite(row["parameters"]["E"]["value"])
+
+
+def test_screening_applies_only_to_named_models(rotated):
+    spec = add_scan(rotated, "applyto", windows="[[1, 8]]", min_q=1.0,
+                    screening_extra='apply_to = ["forward2"]')
+    _, index = run_scan(rotated, spec, "applyto")
+    by_id = rows(index)
+    assert by_id["rot0-forward1-1-8"]["status"] == "complete"
+    assert by_id["rot0-forward2-1-8"]["status"] == "central-only"
+    assert by_id["rot0-forward1-1-8"]["diagnostics"]["energy_constrained"] is True
+
+
+def test_blocks_add_deduplicated_windows(rotated):
+    extra = """
+        [[scan.blocks]]
+        purpose = "endpoint"
+        levels = [0, 1]
+        tmin = [2]
+        tmax = [8, 9]
+        models = ["forward1"]
+        """
+    spec = add_scan(rotated, "blocks", windows="[[2, 8]]", models='["forward1"]', extra=extra)
+    _, index = run_scan(rotated, spec, "blocks")
+    got = [(r["level"], r["tmin"], r["tmax"], r["purpose"]) for r in index["rows"]]
+    assert got == [(0, 2, 8, "main"), (0, 2, 9, "endpoint"), (1, 2, 8, "endpoint"),
+                   (1, 2, 9, "endpoint")]
+
+
+def test_reuse_copies_source_fit_bitwise(rotated):
+    source_spec = add_scan(rotated, "reuse-src", windows="[[1, 8]]", models='["forward1"]',
+                           seeds1="[{ A = 1.0, E = 0.3 }]")
+    source, _ = run_scan(rotated, source_spec, "reuse-src")
+    extra = """
+        [scan.reuse]
+        runs = ["reuse-src"]
+        delta_chi2 = 0.01
+        delta_E = 0.005
+        """
+    spec = add_scan(rotated, "reuse-new", windows="[[1, 8], [2, 8]]", models='["forward1"]',
+                    seeds1="[{ A = 1.0, E = 0.3 }, { A = 1.0, E = 0.7 }]", extra=extra)
+    run, index = run_scan(rotated, spec, "reuse-new")
+    reused, fresh = index["rows"]
+    assert reused["reused_from"]["run_id"] == source.run_id
+    assert reused["reused_from"]["fit_parameters_sha256"] == source.artifact("fit-parameters")[
+        "sha256"]
+    assert reused["reuse_check"]["delta_chi2"] < 0.01 and "reused_from" not in fresh
+    assert len(reused["reuse_check"]["central"]["seed_chi2"]) == 2
+    with (h5py.File(source.artifact_path("fit-parameters"), "r") as a,
+          h5py.File(run.artifact_path("fit-parameters"), "r") as b):
+        for name in ("A", "E"):
+            key = scan.values_key(name)
+            assert np.array_equal(a["rot0-forward1-1-8"]["Values"][key][:],
+                                  b["rot0-forward1-1-8"]["Values"][key][:])
+        assert json.loads(b["rot0-forward1-1-8"].attrs[scan.REUSE_ATTR]) == reused["reused_from"]
+    assert scan.validate_published(run)["passed"]
+    manifest_roles = [i["role"] for i in run.manifest["inputs"]]
+    assert manifest_roles == ["rotation", "reuse"]
+
+
+def test_ambiguous_fit_needs_acknowledgement_and_export(rotated, capsys):
+    root = rotated
+    spec = add_scan(root, "ambig", windows="[[1, 8]]", models='["forward1"]', levels="[0, 1]",
+                    boundary_below="{ E = 10.0 }")
+    run, index = run_scan(root, spec, "ambig")
+    row = rows(index)["rot0-forward1-1-8"]
+    assert row["status"] == "complete" and row["central"]["boundary"] is True
+    with pytest.raises(SelectionError, match="ambiguous"):
+        make_choice(Project(root), "ambig", row["fit_id"], reviewer="t")
+    with pytest.raises(SelectionError, match="qualification"):
+        make_choice(Project(root), "ambig", row["fit_id"], reviewer="t",
+                    acknowledge=["central-boundary"])
+    from fvspec.choices import make_unset_choice, write_choices
+
+    project = Project(root)
+    choice = make_choice(project, "ambig", row["fit_id"], reviewer="t",
+                         acknowledge=["central-boundary"], qualification="test bound flag")
+    unset = make_unset_choice(project, "ambig", 1, reviewer="t", rationale="left unselected")
+    write_choices(project, "ambig-review", [choice, unset])
+    loaded = Project(root).choices("ambig-review")
+    assert loaded["resolved"][row["observable"]].row == row
+    assert loaded["resolved"][unset.observable] is None
+
+    code, out = cli(root, "export", "ambig-review", "--label", "spec1", capsys=capsys)
+    assert code == 0 and out["validate_passed"], out
+    dest = root / "exports" / "spec1"
+    assert {p.name for p in dest.iterdir()} == {"spectrum.hdf5", "spectrum.json",
+                                                "scan_review.html", "EXPORT"}
+    from slat.io import SigmondLoader
+
+    (sampling,) = list(SigmondLoader(str(dest / "spectrum.hdf5"), group="spectrum").observables)
+    assert sampling.observable_info.rot_idx == 0
+    with h5py.File(run.artifact_path("fit-parameters"), "r") as handle:
+        source = handle[row["fit_id"]]["Values"][scan.values_key("E")][:]
+    assert np.array_equal(np.asarray(sampling.data), source)
+    meta = json.loads((dest / "spectrum.json").read_text())
+    assert meta["display_order"] == [0] and meta["unselected"][0]["rot_idx"] == 1
+    assert meta["levels"][0]["acknowledged"] == ["central-boundary"]
+    assert "rot0-forward1-1-8" in (dest / "scan_review.html").read_text()
+    code, report = cli(root, "validate", "spec1", capsys=capsys)
+    assert code == 0 and report["passed"]
+    code, _ = cli(root, "export", "ambig-review", "--label", "spec1", capsys=capsys)
+    assert code == 2

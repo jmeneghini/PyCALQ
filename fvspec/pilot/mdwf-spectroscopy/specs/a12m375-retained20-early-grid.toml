@@ -1,0 +1,65 @@
+# a12m375 retained20 rotation (milestone 1). Settings reproduce A/gevp/config.json:
+# complex fixed full-sample SinglePivot, (td, t0, tN) = (8, 4, 4), cut 1/150, alarm -5/150.
+# [fit]/[scan]: the archived early two-exponential refit grid (fit_scans/early_two_exp):
+# starts 4-7 at endpoint 14 for every ROT, plus start 5 at endpoints 12 and 16 for
+# ROT 0,1,2,3,8,10,13; forward and symmetric forms, three central seeds.
+schema_version = 1
+name = "a12m375-retained20-early-grid"
+
+[ensemble]
+id = "a12m375"
+L = 16
+T = 48
+num_bins = 71
+
+[channel]
+isospin = "isotriplet"
+strangeness = 0
+momentum_squared = 0
+irrep = "T1up"
+
+[input]
+ref = "a12m375-averaged"
+group = "averaged"
+
+[sampling]
+method = "jackknife"
+block_size = 1
+include_full_sample = true
+order = "preserve-input"
+reference = "a12m375-jackknife-reference"
+
+[transforms]
+fold = false
+subtract_vev = false
+
+[basis]
+ref = "retained20"
+
+[rotation]
+kind = "single-pivot"
+arithmetic = "complex"
+td = 8
+t0 = 4
+tN = 4
+min_inv_condition = 0.006666666666666667
+negative_eigenvalue_alarm = -0.03333333333333333
+replica_policy = "fixed-full-sample"
+rotated_name = "MDWF_GEVP"
+times = "all"
+write_rotated_bins = true
+upper_triangle_only = true
+
+[fit]
+preset = "two-exp-early"
+models = ["forward2", "symmetric2"]
+
+[scan]
+levels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+windows = [[4, 14], [5, 14], [6, 14], [7, 14]]
+
+[[scan.blocks]]
+purpose = "early-endpoint"
+levels = [0, 1, 2, 3, 8, 10, 13]
+tmin = [5]
+tmax = [12, 16]

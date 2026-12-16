@@ -27,7 +27,7 @@ from .publish import atomic_write, claim_dir, dumps_json, publish_new
 from .resolve import resolve_rotate
 from .runs import RunHandle
 
-STAGES = ("rotate", "scan")
+STAGES = ("rotate", "scan", "export")
 MANIFEST_KIND = "fvspec.run-manifest"
 
 
@@ -134,12 +134,13 @@ def plan(project, spec: str, *, through: str = "rotate", label: str | None = Non
 
     ``--through scan`` plans the scan only and needs ``rotation``: an existing,
     published and validated rotate run selected by ID, prefix or label.
+    ``--through export`` takes a choices file as ``spec`` and plans its export.
     """
     if through not in STAGES:
         raise FvspecError(f"--through {through!r} is not implemented; available: {', '.join(STAGES)}")
     if through == "scan" and rotation is None:
         raise FvspecError("--through scan needs --rotation RUN (a published rotate run)")
-    if through == "rotate" and rotation is not None:
+    if through != "scan" and rotation is not None:
         raise FvspecError("--rotation applies to --through scan")
     if label is not None:
         for run in project.runs():
@@ -149,6 +150,10 @@ def plan(project, spec: str, *, through: str = "rotate", label: str | None = Non
         from .resolve_scan import resolve_scan
 
         resolved = resolve_scan(project, spec, rotation)
+    elif through == "export":
+        from .resolve_export import resolve_export
+
+        resolved = resolve_export(project, spec)
     else:
         resolved = resolve_rotate(project, spec)
     return [freeze(project, resolved, label=label, request=request)]

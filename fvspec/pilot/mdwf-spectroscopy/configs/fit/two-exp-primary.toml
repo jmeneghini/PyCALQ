@@ -1,7 +1,23 @@
 schema_version = 1
 name = "two-exp-primary"
-description = "Archived primary scan (source-1932872 primary_common.py): five central seeds."
+description = "Archived primary scan (fit_scans/two_exp_primary; source-1932872 primary_common.py, primary_scan.py): two-state forms with five central seeds, one-state consistency forms with two."
 q_definition = "scipy.stats.chi2.sf(chi2, dof) of the lowest-chi2 central trial (screening fit)"
+
+[models.forward1]
+form = "forward1"
+formula = "A*exp(-E*(t-t0))"
+params = ["A", "E"]
+bounds = { A = [0.0, 5.0], E = [0.005, 3.0] }
+initial = { A = 1.0, E = 0.5 }
+seeds = [{ A = 1.0, E = 0.3 }, { A = 1.0, E = 0.7 }]
+
+[models.symmetric1]
+form = "symmetric1"
+formula = "A*(exp(-E*(t-t0)) + exp(-E*(T-t-t0)))"
+params = ["A", "E"]
+bounds = { A = [0.0, 5.0], E = [0.005, 3.0] }
+initial = { A = 1.0, E = 0.5 }
+seeds = [{ A = 1.0, E = 0.3 }, { A = 1.0, E = 0.7 }]
 
 [models.forward2]
 form = "forward2"
@@ -9,7 +25,22 @@ formula = "A*exp(-E*(t-t0)) + B*exp(-(E+gap)*(t-t0))"
 params = ["A", "E", "B", "gap"]
 bounds = { A = [0.0, 5.0], E = [0.005, 3.0], B = [0.0, 5.0], gap = [0.01, 3.0] }
 initial = { A = 0.8, E = 0.5, B = 0.2, gap = 0.5 }
-# Seeds are (A, E, 1 - A, gap) evaluated in float64, exactly as the archived recipe.
+# (A, E, 1 - A, gap) evaluated in float64, exactly as the archived recipe.
+seeds = [
+  { A = 0.8, E = 0.4, B = 0.19999999999999996, gap = 0.4 },
+  { A = 0.5, E = 0.15, B = 0.5, gap = 0.7 },
+  { A = 0.9, E = 0.6, B = 0.09999999999999998, gap = 1.2 },
+  { A = 0.7, E = 0.9, B = 0.30000000000000004, gap = 0.7 },
+  { A = 0.9, E = 1.2, B = 0.09999999999999998, gap = 1.0 },
+]
+
+[models.symmetric2]
+form = "symmetric2"
+formula = "A*(exp(-E*(t-t0)) + exp(-E*(T-t-t0))) + B*(exp(-(E+gap)*(t-t0)) + exp(-(E+gap)*(T-t-t0)))"
+params = ["A", "E", "B", "gap"]
+bounds = { A = [0.0, 5.0], E = [0.005, 3.0], B = [0.0, 5.0], gap = [0.01, 3.0] }
+initial = { A = 0.8, E = 0.5, B = 0.2, gap = 0.5 }
+# (A, E, 1 - A, gap) evaluated in float64, exactly as the archived recipe.
 seeds = [
   { A = 0.8, E = 0.4, B = 0.19999999999999996, gap = 0.4 },
   { A = 0.5, E = 0.15, B = 0.5, gap = 0.7 },
@@ -30,8 +61,27 @@ algorithm = "scipy_ls_trf"
 options = { stopping_maxfun = 800 }
 
 [screening]
+# Two-state forms only: fewer than 7 points, a leading-energy/amplitude bound, or Q < 0.001.
+apply_to = ["forward2", "symmetric2"]
+min_points = 7
 min_Q = 0.001
+reject_below = { E = 0.0051, A = 1e-5 }
+reject_above = { E = 2.999 }
+
+[diagnostics]
+# Archived flags: recorded, never status-changing by themselves.
 boundary_below = { E = 0.0101, gap = 0.0101, A = 1e-5, B = 1e-5 }
 boundary_above = { E = 2.99, gap = 2.99 }
+competing_models = ["forward2", "symmetric2"]
 competing_delta_chi2 = 1.0
 competing_delta_E = 0.05
+bound_margin = 1e-5
+energy_max_relative_error = 0.5
+leading_min_Q = 0.05
+significance = 2.0
+
+[diagnostics.replica_boundary_below]
+forward1 = { E = 0.0051 }
+symmetric1 = { E = 0.0051 }
+forward2 = { E = 0.0051, gap = 0.0101, A = 1e-5, B = 1e-5 }
+symmetric2 = { E = 0.0051, gap = 0.0101, A = 1e-5, B = 1e-5 }
