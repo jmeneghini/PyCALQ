@@ -46,6 +46,7 @@ class Ledger:
         self.checks: dict[str, dict] = {}
         self.rows: dict[str, list[dict]] = defaultdict(list)
         self.level_max: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+        self.origin_differences: list[dict] = []
 
     def num(self, scope, level, name, measured, expected):
         m = np.asarray(measured, dtype=float)
@@ -110,11 +111,22 @@ def compare_row(led, scope, key, ours, theirs, params_path, records_path, diag_k
     led.num(scope, level, f"{tag}:scale", ours["normalization"]["scale"], theirs["scale"])
     compare_central(led, scope, level, tag, ours, theirs)
     if "five_seed_check" in theirs:
-        if "reuse_check" not in ours:
-            led.fail(scope, level, tag, "archived reuse with five-seed check, fvspec refit")
-        else:
+        archived_origin = Path(theirs["storage"]).name
+        if "reuse_check" in ours:
+            led.eq(scope, level, f"{tag}:reuse_origin", archived_origin, "early_two_exp")
             compare_central(led, scope, level, f"{tag}:five_seed", {"central": ours[
                 "reuse_check"]["central"]}, theirs["five_seed_check"])
+        else:
+            # The archive reused this row from its initial one-state study
+            # (fit_scans/scan.json), which fvspec does not reproduce as a run. fvspec
+            # refits it; every value, error, slot and record is still compared below,
+            # and this run's central must also equal the archived five-seed check.
+            led.eq(scope, level, f"{tag}:reuse_origin", archived_origin, "fit_scans")
+            led.origin_differences.append({"row": tag, "archived_origin": archived_origin,
+                                           "archived_group": theirs["group"],
+                                           "fvspec": "refit"})
+            compare_central(led, scope, level, f"{tag}:five_seed", ours,
+                            theirs["five_seed_check"])
     archived_complete = "group" in theirs
     if not archived_complete:
         led.eq(scope, level, f"{tag}:status", ours["status"], "central-only")
@@ -263,6 +275,7 @@ def main() -> int:
         "summary": summary, "chosen": rows_out,
         "max_relative_difference_by_level": {k: {str(lv): v for lv, v in sorted(d.items())}
                                              for k, d in led.level_max.items()},
+        "reuse_origin_differences": led.origin_differences,
         "failures": dict(led.rows), "passed": passed,
     }
     out = Path(args.out)
