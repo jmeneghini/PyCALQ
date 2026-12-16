@@ -1,0 +1,12 @@
+schema_version = 1
+name = "ernest-green"
+description = "Local worker inside a single-CPU Ernest green batch job (user-approved 2026-12-15 while blue was saturated) (lqcd-ernest)"
+executor = "local"
+threads = 1
+conda_env = "lqcd-ernest"
+
+[slurm]
+partition = "green"
+cpus_per_task = 1
+mem = "8G"
+time = "00:30:00"
