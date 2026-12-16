@@ -125,7 +125,12 @@ def test_loaders_read_only_the_needed_group_and_cache_by_digest(reviewed):
     curve = fit_curve(ev, diag)
     assert len(curve["residuals"]) == len(ev["times"])
     assert all(r is not None and abs(r) < 10 for r in curve["residuals"])
-    assert abs(curve["effective"][0] - ev["estimate"]["value"]) < 0.2
+    # The model's effective energy follows the data's over the window (this fixture fit puts
+    # E on its lower bound and carries the 0.3 state in B/gap: flagged central-boundary).
+    data = dict(zip(eff["times"], eff["value"]))
+    assert ev["flags"] == ["central-boundary"]
+    assert np.median([abs(m - data[t]) for t, m in zip(curve["effective_times"],
+                                                       curve["effective"])]) < 0.02
 
 
 def test_cache_is_bounded():
@@ -181,8 +186,13 @@ def test_save_choice_writes_a_new_revision_that_the_cli_resolves(reviewed, capsy
     review = _review(reviewed)
     base_sha = file_digest(Project(reviewed).paths.choice("base"))
     key = review.fit_key("base-scan", "rot0-forward2-2-8")
+    flags = review.evidence(key)["flags"]
+    with pytest.raises(SelectionError, match="acknowledge"):
+        review.save_choice("rev-unacked", reviewer="t", fit=key, rationale="x", base="base")
+    assert not Project(reviewed).paths.choice("rev-unacked").exists()
     out = review.save_choice("rev-loader", reviewer="t", fit=key, status="provisional",
-                             rationale="later start", base="base")
+                             rationale="later start", base="base", acknowledge=flags,
+                             qualification="tentative" if flags else None)
     assert out["count"] == 3
     code, shown = cli(reviewed, "choice", "show", "rev-loader", capsys=capsys)
     assert code == 0 and shown["review_required"] == {}
@@ -334,8 +344,9 @@ def test_app_save_round_trips_through_the_cli(callbacks, reviewed, capsys):
     sel = callbacks.select("spectrum", _click(fig, obs), None, spec, None, None)
     grid = callbacks.load_grid(callbacks.load_detail(sel), sel)
     window = callbacks.update_window("inputs", None, 1, 7, None, grid)
-    out = callbacks.save("app-rev", "t", "chosen", "endpoint 7 agrees", None, [], "base",
-                         window, grid)
+    _, _, flags = callbacks.window_view(window, grid, "base")
+    out = callbacks.save("app-rev", "t", "chosen", "endpoint 7 agrees",
+                         "reviewed" if flags else None, flags, "base", window, grid)
     assert out["ok"], out
     code, shown = cli(root, "choice", "show", "app-rev", capsys=capsys)
     assert code == 0
