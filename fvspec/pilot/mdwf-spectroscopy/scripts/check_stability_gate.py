@@ -293,7 +293,10 @@ def check(doc: dict, ref: Path, *, choices_sha256: str | None, perturb: bool) ->
         g.close("endpoint-dependence", f"{k}:Q", r["Q"], got["Q"], "fit_central", abs_tol=1e-8)
         for f, mf in (("delta_from_primary", "delta_from_primary"),
                       ("paired_error", "paired_error"), ("paired_z", "paired_z")):
-            g.close("endpoint-dependence", f"{k}:{f}", r[f], got.get(mf), "paired", rel=1e-8)
+            # endpoint_results.csv writes an undefined value (z with zero paired error,
+            # the chosen fit against itself) as an empty cell; the oracle keeps ''.
+            want = None if r[f] == "" else r[f]
+            g.close("endpoint-dependence", f"{k}:{f}", want, got.get(mf), "paired", rel=1e-8)
         g.exact("endpoint-dependence", f"{k}:n_failed", r["n_failed"], got["n_failed"])
         g.exact("endpoint-dependence", f"{k}:bound_counts", ast.literal_eval(r["bound_counts"]),
                 got.get("bound_counts"))

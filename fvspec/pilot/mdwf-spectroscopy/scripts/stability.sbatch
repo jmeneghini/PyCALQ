@@ -6,6 +6,7 @@
 #   sbatch --parsable -p green scripts/stability.sbatch match PROFILE      # s5-matching
 #   sbatch --parsable -p green scripts/stability.sbatch fits PROFILE       # candidate + tmax scans
 #   sbatch --parsable -p green scripts/stability.sbatch compare PROFILE    # s5-stability + gate
+#   sbatch --parsable -p green scripts/stability.sbatch gate PROFILE       # gate only (published s5-stability)
 # Every failure propagates (set -e; the gate exits 1 on any failed check).
 #SBATCH --job-name=fvspec-stability
 #SBATCH --partition=green
@@ -80,8 +81,8 @@ case "$PHASE" in
       scan "s5-fits-$s" "a12m375-retained20-fits-$s" "s5-$s"
     done
     scan s5-tmax-ext a12m375-retained20-tmax-ext retained20-r1 ;;
-  compare)
-    comparison s5-stability
+  compare|gate)
+    [ "$PHASE" = gate ] || comparison s5-stability
     SHA=$(cat gates/s5-choices-full.sha256)
     python scripts/check_stability_gate.py s5-stability --reference "$REF" \
       --choices-sha256 "$SHA" --out gates/stability-s5.json
