@@ -1,0 +1,14 @@
+schema_version = 1
+name = "a12m375-jackknife-reference"
+description = "Archived SS jackknife of the averaged bins (full sample + 71 delete-one replicas)"
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/corr_data/pi-pi-MDWF/a12m375/jk_corrs/a12m375_jk.hdf5"
+group = "averaged"
+data = "samplings"
+sha256 = "9087d47e39734bf4d55bd428b39e82db88a380c8bdbdcfe23e345ffa02581126"
+sample_ids = "none"
+
+[ensemble]
+id = "a12m375"
+L = 16
+T = 48
+num_bins = 71

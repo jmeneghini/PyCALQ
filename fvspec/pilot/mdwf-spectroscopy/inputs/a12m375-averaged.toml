@@ -1,0 +1,22 @@
+schema_version = 1
+name = "a12m375-averaged"
+description = "Source- and row-averaged a12m375 bins (71 configurations, 26 operators, 48 times)"
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/corr_data/pi-pi-MDWF/a12m375/avg_corrs/a12m375.hdf5"
+group = "averaged"
+data = "bins"
+sha256 = "22d73eab2b5c179a6725d7744cb2bf8af65c2e7a00324de1a7488e2d1796c7f9"
+sample_ids = "averaging-manifest"
+
+[ensemble]
+id = "a12m375"
+L = 16
+T = 48
+num_bins = 71
+
+[conventions]
+operator_map = "inputs/a12m375-operators.csv"
+channel = "isotriplet S=0 P=(0,0,0) T1up"
+normalise = "mean over 48 sources and three aligned rows (divisor 144)"
+num_streams = 1
+row_convention = "aligned (user-directed assumption, 2026-12-11)"
+time_axis = "separations 0-47 as stored"

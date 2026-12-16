@@ -1,0 +1,61 @@
+# Archived reference artifacts (read-only inputs to comparisons). Digests from
+# A/gevp/validation.json and the saved reports; unavailable fields are marked.
+schema_version = 1
+
+[locations]
+analysis = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/analysis/a12m375"
+data = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/corr_data/pi-pi-MDWF/a12m375"
+
+[averaged_bins]
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/corr_data/pi-pi-MDWF/a12m375/avg_corrs/a12m375.hdf5"
+group = "averaged"
+sha256 = "22d73eab2b5c179a6725d7744cb2bf8af65c2e7a00324de1a7488e2d1796c7f9"
+source = "saved study reports (docs/redesign.md section 2)"
+
+[jackknife]
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/corr_data/pi-pi-MDWF/a12m375/jk_corrs/a12m375_jk.hdf5"
+group = "averaged"
+sha256 = "9087d47e39734bf4d55bd428b39e82db88a380c8bdbdcfe23e345ffa02581126"
+source = "A/gevp/provenance.json input_sha256"
+validation = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/corr_data/pi-pi-MDWF/a12m375/jk_corrs/a12m375_jk.validation.json"
+
+[rotation.pivot_hdf5]
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/analysis/a12m375/gevp/pivot.hdf5"
+group = "pivot"
+sha256 = "a1eafa92199d03f1e1da2f1876fc001290239b2696b9ae1fc45f600cc5fb88ee"
+bytes = 41168
+
+[rotation.rotated_jackknife_hdf5]
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/analysis/a12m375/gevp/rotated_jackknife.hdf5"
+group = "samplings"
+sha256 = "989d78913e53b234ef492433cba79a8e2336370db0bf2ed22a38df8635396048"
+bytes = 15507408
+
+[rotation.rotated_bins_hdf5]
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/analysis/a12m375/gevp/rotated_bins.hdf5"
+group = "rotated"
+sha256 = "834cc54f1d8eb8cba36019135f5961baccdb4c58ef757a57ad87755899dc708d"
+bytes = 15427224
+
+[rotation.rotation_npz]
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/analysis/a12m375/gevp/rotation.npz"
+group = "unavailable (not HDF5)"
+sha256 = "9b731e4f14fc9fef51606b1497e6f68ee50ec943666c90b0274b6bc63fd1f0e2"
+bytes = 9861
+
+[rotation.config_json]
+path = "/latticeQCD/raid3/jmeneghini/spectrum_analysis/projects/mdwf/analysis/a12m375/gevp/config.json"
+group = "unavailable (not HDF5)"
+sha256 = "0300b020affb183496fa87fe0478ac8749a8094b4a562006a5be64fcfea652a8"
+bytes = 1039
+
+[rotation.settings]
+source = "A/gevp/config.json and A/gevp/scripts/assess.py"
+pivot_id = "cc17770d0b8cbea02a859469138da8bc78d4a6d09e95d555518f0ec9ab37f693"
+built_from = "jackknife file D/jk_corrs/a12m375_jk.hdf5, 26 operators sorted by trailing index, then retained20 selected"
+name = "MDWF_GEVP"
+metric_rank = 16
+rotation_rank = 14
+job_id = "1932766"
+slat_commit = "17d919b3e6b4bb1c33243cbeeeddf70f19ccd473"
+dropped_exact_redundancies = [14, 16, 15, 17, 12, 13]

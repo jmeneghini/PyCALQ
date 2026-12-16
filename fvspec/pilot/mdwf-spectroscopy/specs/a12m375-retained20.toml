@@ -1,0 +1,49 @@
+# a12m375 retained20 rotation (milestone 1). Settings reproduce A/gevp/config.json:
+# complex fixed full-sample SinglePivot, (td, t0, tN) = (8, 4, 4), cut 1/150, alarm -5/150.
+# Fit and scan sections arrive with milestone 3.
+schema_version = 1
+name = "a12m375-retained20-primary"
+
+[ensemble]
+id = "a12m375"
+L = 16
+T = 48
+num_bins = 71
+
+[channel]
+isospin = "isotriplet"
+strangeness = 0
+momentum_squared = 0
+irrep = "T1up"
+
+[input]
+ref = "a12m375-averaged"
+group = "averaged"
+
+[sampling]
+method = "jackknife"
+block_size = 1
+include_full_sample = true
+order = "preserve-input"
+reference = "a12m375-jackknife-reference"
+
+[transforms]
+fold = false
+subtract_vev = false
+
+[basis]
+ref = "retained20"
+
+[rotation]
+kind = "single-pivot"
+arithmetic = "complex"
+td = 8
+t0 = 4
+tN = 4
+min_inv_condition = 0.006666666666666667
+negative_eigenvalue_alarm = -0.03333333333333333
+replica_policy = "fixed-full-sample"
+rotated_name = "MDWF_GEVP"
+times = "all"
+write_rotated_bins = true
+upper_triangle_only = true

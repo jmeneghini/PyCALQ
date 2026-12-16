@@ -1,0 +1,106 @@
+# Retained20: original operator-map indices 0-11, 18-25 in that order.
+# Generated from A/gevp/basis.csv (decision = keep); the six dropped operators are
+# exact minus-duplicates of kept ones (see historical/references.toml).
+schema_version = 1
+name = "retained20"
+description = "a12m375 T1up isotriplet basis without the six exact minus-duplicates"
+
+[[operators]]
+index = 0
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 0"
+producer = "isotriplet_eta_pion P=(0,0,0) T1up [A1gp(0) SS_0 ][T1up(0) SS_0 ]"
+
+[[operators]]
+index = 1
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 1"
+producer = "isotriplet_eta_pion P=(0,0,0) T1up [A1gp(0) SS_0 ][T1up(0) SS_1 ]"
+
+[[operators]]
+index = 2
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 2"
+producer = "isotriplet_eta_pion P=(0,0,0) T1up [A1up(0) SS_0 ][T1gp(0) SS_0 ]"
+
+[[operators]]
+index = 3
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 3"
+producer = "isotriplet_eta_pion P=(0,0,0) T1up [T1um(0) SS_0 ][A1gm(0) SS_0 ]"
+
+[[operators]]
+index = 4
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 4"
+producer = "isotriplet_eta_pion P=(0,0,0) T1up [T1um(0) SS_1 ][A1gm(0) SS_0 ]"
+
+[[operators]]
+index = 5
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 5"
+producer = "isotriplet_kaon_kbar P=(0,0,0) T1up [A1g(0) SS_0 ][T1u(0) SS_0 ]"
+
+[[operators]]
+index = 6
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 6"
+producer = "isotriplet_kaon_kbar P=(0,0,0) T1up [A1g(0) SS_0 ][T1u(0) SS_1 ]"
+
+[[operators]]
+index = 7
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 7"
+producer = "isotriplet_kaon_kbar P=(0,0,0) T1up [A1g(0) SS_1 ][T1u(0) SS_0 ]"
+
+[[operators]]
+index = 8
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 8"
+producer = "isotriplet_kaon_kbar P=(0,0,0) T1up [A1g(0) SS_1 ][T1u(0) SS_1 ]"
+
+[[operators]]
+index = 9
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 9"
+producer = "isotriplet_kaon_kbar P=(0,0,0) T1up [A1u(0) SS_0 ][T1g(0) SS_0 ]"
+
+[[operators]]
+index = 10
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 10"
+producer = "isotriplet_kaon_kbar P=(0,0,0) T1up [A1u(0) SS_0 ][T1g(0) SS_1 ]"
+
+[[operators]]
+index = 11
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 11"
+producer = "isotriplet_kaon_kbar P=(0,0,0) T1up [A2(1) SS_0 ][A2(1) SS_0 ]"
+
+[[operators]]
+index = 18
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 18"
+producer = "isotriplet_pion_eta P=(0,0,0) T1up [A1um(0) SS_0 ][T1gm(0) SS_0 ]"
+
+[[operators]]
+index = 19
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 19"
+producer = "isotriplet_pion_eta P=(0,0,0) T1up [A2m(1) SS_0 ][Em(1) SS_0 ]"
+
+[[operators]]
+index = 20
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 20"
+producer = "isotriplet_pion_eta P=(0,0,0) T1up [A2m(1) SS_0 ][Em(1) SS_1 ]"
+
+[[operators]]
+index = 21
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 21"
+producer = "isotriplet_pion_pion P=(0,0,0) T1up [A1um(0) SS_0 ][T1gm(0) SS_0 ]"
+
+[[operators]]
+index = 22
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 22"
+producer = "isotriplet_pion_pion P=(0,0,0) T1up [A2m(1) SS_0 ][A2m(1) SS_0 ]"
+
+[[operators]]
+index = 23
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 23"
+producer = "isotriplet_pion_pion P=(0,0,0) T1up [A2m(2) SS_0 ][A2m(2) SS_0 ]"
+
+[[operators]]
+index = 24
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 24"
+producer = "pion P=(0,0,0) T1up SS_0"
+
+[[operators]]
+index = 25
+key = "isotriplet S=0 P=(0,0,0) T1up MDWF 25"
+producer = "pion P=(0,0,0) T1up SS_1"

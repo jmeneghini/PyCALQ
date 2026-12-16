@@ -1,0 +1,88 @@
+# fvspec
+
+Correlator-to-spectrum project workflow built on the `slat` library (shipped by
+the `sigmondsamplings` distribution during the pilot). This is the PyCALQ
+replacement described in [`docs/redesign.md`](../docs/redesign.md); it lives in
+the PyCALQ checkout as an independently installable package and does not change
+the legacy `pycalq` package.
+
+Milestone 1 ("plan and rotate") is implemented:
+
+```bash
+fvspec project init DIR --name NAME     # new project skeleton
+fvspec project check                    # strict TOML validation, inputs by metadata
+fvspec inputs verify NAME [--metadata-only]
+fvspec plan SPEC --through rotate [--label L] [--out plans/L.json]
+fvspec run (RUN | --plan plans/L.json) [--profile NAME]
+fvspec validate RUN                     # re-check a published run from its files
+fvspec show RUN                         # identities and attempts
+fvspec runs
+```
+
+`RUN` is a run ID, a unique prefix, or a unique label. Add `--json` for
+machine-readable output and `--project DIR` to skip discovery. `python -m
+fvspec` is equivalent. Exit status: 0 success, 1 validation failure, 2 project,
+spec or input error.
+
+## Project layout
+
+`fvspec.paths.ProjectPaths` owns the tree (see its module docstring). A
+project is the nearest directory whose `project.toml` contains
+
+```toml
+[fvspec]
+kind = "fvspec.project"
+schema_version = 1
+```
+
+Authored files: `inputs/<name>.toml` (file, HDF5 group, bins/samplings, pinned
+content digest and ordered sample-ID digest), `configs/basis/<name>.toml`
+(ordered operator keys with producer identities), `specs/<name>.toml`
+(ensemble, channel, input, sampling, transforms, basis, rotation) and
+`profiles/<name>.toml` (execution only). Every model rejects unknown keys and
+not-yet-implemented settings. `pilot/mdwf-spectroscopy/` is the MDWF a12m375
+example.
+
+## Runs
+
+`plan` resolves the spec without reading samples (file digests, HDF5 metadata,
+the averaging manifest's ordered sample IDs, `CorrelatorIndex.coverage`),
+claims `runs/<run-id>/` exclusively, writes `request.toml`, `resolved.toml`,
+`inputs.json`, `environment.json` and an authored-source snapshot, and
+publishes `manifest.toml` last. A missing cell, wrong group, changed content,
+reordered sample IDs or ambiguous selector fails before any run directory is
+created.
+
+`run` claims a new private `attempts/attempt-NNN/`, re-verifies every input
+digest, assembles the matrix in basis order, jackknifes the bins
+(`SamplingInfo.jackknife_for`), builds `SinglePivot.from_matrix`
+(tN/t0/tD → norm/metric/diagonalize), rotates, writes the pivot and rotated
+HDF5 with the slat writers, and validates the closed files (independent
+`T†CT`, metric identity, round trips, rotation bindings, full-sample placement,
+delete-one replicas, optional archived-jackknife comparison). Only then does it
+claim publication, write `validation.json`, and publish `results.toml`
+(hard-linked, never replaced). A failed or interrupted attempt publishes
+nothing and stays inspectable; a retry is a new attempt; a published run is
+never rerun (plan a new run to repeat it).
+
+From a notebook:
+
+```python
+from fvspec import Project
+from fvspec.stages import rotate
+
+project = Project.discover()
+(run,) = project.plan("specs/a12m375-retained20.toml", label="r1")
+rotate.execute(run)
+rotated = project.run("r1").open_rotated()      # digest-verified
+```
+
+## Tests
+
+```bash
+cd fvspec && python -m pytest -q
+```
+
+The tests generate a small averaged-bins project. They need a `sigmondsamplings`
+with the `slat.correlators`, `slat.io` and `slat.sampling` re-exports.
+On Ernest, run them in a batch job (`scripts/test.sbatch`).

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fvspec"
+version = "0.1.0.dev0"
+description = "Correlator-to-spectrum project workflow built on slat"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{name = "John Meneghini"}]
+dependencies = [
+    # Ships the public ``slat`` namespace during the pilot; fvspec needs the
+    # ``slat.correlators``/``slat.io``/``slat.sampling`` re-exports.
+    "sigmondsamplings>=0.5.1",
+    "numpy>=1.24",
+    "h5py>=3",
+    "pydantic>=2",
+    "tomlkit>=0.12",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+fvspec = "fvspec.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

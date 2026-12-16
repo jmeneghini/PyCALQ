@@ -1,0 +1,7 @@
+[fvspec]
+kind = "fvspec.project"
+schema_version = 1
+
+[project]
+name = "mdwf-spectroscopy"
+description = "MDWF pi-pi spectroscopy pilot for fvspec (a12m375 retained20 first)"

@@ -1,0 +1,234 @@
+"""``fvspec`` command line: project check → plan → run → validate.
+
+Exit status: 0 success, 1 validation failure, 2 usage or project error.
+Numerical work runs in the local worker; on a cluster, call ``fvspec run``
+inside the batch job.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+from .errors import FvspecError
+
+
+def _emit(value: Any, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(value, indent=2, default=str))
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(item, (dict, list)):
+                print(f"{key}:")
+                print("  " + json.dumps(item, indent=2, default=str).replace("\n", "\n  "))
+            else:
+                print(f"{key}: {item}")
+    else:
+        print(value)
+
+
+def _project(args):
+    from .project import Project
+
+    return Project(args.project) if args.project else Project.discover()
+
+
+def cmd_project_init(args) -> int:
+    from slat.toml_config import dump_toml
+
+    root = Path(args.directory).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    project_file = root / "project.toml"
+    if project_file.exists():
+        raise FvspecError(f"{project_file} already exists")
+    doc = {"fvspec": {"kind": "fvspec.project", "schema_version": 1},
+           "project": {"name": args.name, **({"description": args.description}
+                                              if args.description else {})}}
+    for sub in ("configs/basis", "configs/ensembles", "profiles", "inputs", "specs", "choices",
+                "plans", "runs", "reviews", "exports", "historical"):
+        (root / sub).mkdir(parents=True, exist_ok=True)
+    project_file.write_text(dump_toml(doc))
+    print(f"created fvspec project {args.name!r} at {root}")
+    return 0
+
+
+def cmd_project_check(args) -> int:
+    report = _project(args).check()
+    _emit(report.to_dict(), args.json)
+    return 0 if report.ok else 2
+
+
+def cmd_inputs_verify(args) -> int:
+    project = _project(args)
+    if args.metadata_only:
+        path, spec = project.load_input(args.name)
+        obs = project._observe_input(spec, project.paths.relative(path))  # noqa: SLF001
+        _emit(obs, args.json)
+        return 0 if obs["exists"] and obs.get("group_present") else 2
+    from .resolve import resolve_input
+
+    resolved = resolve_input(project, "correlators", args.name)
+    _emit({**resolved.record(), "verification": "content digest and index metadata"}, args.json)
+    return 0
+
+
+def cmd_plan(args) -> int:
+    from .planning import plan_document
+    from .publish import atomic_write, dumps_json
+
+    project = _project(args)
+    runs = project.plan(args.spec, through=args.through, label=args.label,
+                        request={"argv": ["fvspec", *sys.argv[1:]]})
+    document = plan_document(project, args.spec, args.through, runs)
+    if args.out:
+        out = project.paths.authored(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(out, dumps_json(document))
+        document["written"] = str(out)
+    _emit(document, args.json)
+    return 0
+
+
+def _apply_profile(project, name: str | None) -> dict[str, Any] | None:
+    if name is None:
+        return None
+    from .identity import file_digest
+
+    path, profile = project.load_profile(name)
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(var, str(profile.threads))
+    return {"name": profile.name, "file": project.paths.relative(path),
+            "sha256": file_digest(path), "content": profile.model_dump(mode="json")}
+
+
+def cmd_run(args) -> int:
+    project = _project(args)
+    profile = _apply_profile(project, args.profile)
+    if args.plan:
+        plan = json.loads(project.paths.authored(args.plan).read_text())
+        run_ids = [entry["run_id"] for entry in plan["runs"]]
+    elif args.run:
+        run_ids = [project.run(args.run).run_id]
+    else:
+        raise FvspecError("give a run selector or --plan")
+    from .stages import rotate
+
+    outcomes = []
+    for run_id in run_ids:
+        run = project.run(run_id)
+        if run.is_published and args.plan:
+            outcomes.append({"run_id": run_id, "status": "already-published",
+                             "attempt_id": run.results["attempt_id"]})
+            continue
+        outcomes.append(rotate.execute(run, profile=profile, argv=["fvspec", *sys.argv[1:]]))
+    _emit({"outcomes": outcomes}, args.json)
+    return 0
+
+
+def cmd_validate(args) -> int:
+    from .stages.rotate import validate_published
+
+    report = validate_published(_project(args).run(args.run))
+    _emit(report, args.json)
+    return 0 if report["passed"] else 1
+
+
+def cmd_show(args) -> int:
+    run = _project(args).run(args.run)
+    out = run.identities()
+    out["attempts"] = [{"id": a["id"], "status": (a["outcome"] or {}).get("status"),
+                        "job_id": ((a["execution"] or {}).get("scheduler") or {}).get("job_id"),
+                        "host": (a["execution"] or {}).get("host")} for a in run.attempts()]
+    _emit(out, args.json)
+    return 0
+
+
+def cmd_runs(args) -> int:
+    rows = []
+    for run in _project(args).runs():
+        rows.append({"run_id": run.run_id, "label": run.label, "frozen": run.is_frozen,
+                     "published": run.is_published})
+    _emit(rows if args.json else "\n".join(
+        f"{r['run_id']}  label={r['label']}  published={r['published']}" for r in rows), args.json)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--project", default=argparse.SUPPRESS,
+                        help="project root (default: discover from the cwd)")
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                        help="machine-readable output")
+    parser = argparse.ArgumentParser(prog="fvspec", description=__doc__.splitlines()[0],
+                                     parents=[common])
+    _add = argparse._SubParsersAction.add_parser
+
+    def add_parser(self, name, **kwargs):
+        kwargs.setdefault("parents", [common])
+        return _add(self, name, **kwargs)
+
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser = add_parser.__get__(sub)
+
+    project = sub.add_parser("project", help="project-level commands")
+    psub = project.add_subparsers(dest="project_command", required=True)
+    psub.add_parser = add_parser.__get__(psub)
+    p = psub.add_parser("check", help="validate authored files; observe inputs by metadata")
+    p.set_defaults(func=cmd_project_check)
+    p = psub.add_parser("init", help="create a new project directory")
+    p.add_argument("directory")
+    p.add_argument("--name", required=True)
+    p.add_argument("--description")
+    p.set_defaults(func=cmd_project_init)
+
+    inputs = sub.add_parser("inputs", help="named inputs")
+    isub = inputs.add_subparsers(dest="inputs_command", required=True)
+    isub.add_parser = add_parser.__get__(isub)
+    p = isub.add_parser("verify", help="check a named input's identity")
+    p.add_argument("name")
+    p.add_argument("--metadata-only", action="store_true")
+    p.set_defaults(func=cmd_inputs_verify)
+
+    p = sub.add_parser("plan", help="resolve a spec and freeze runs")
+    p.add_argument("spec")
+    p.add_argument("--through", default="rotate")
+    p.add_argument("--label", help="unique human label for the run")
+    p.add_argument("--out", help="write the plan JSON here (project-relative)")
+    p.set_defaults(func=cmd_plan)
+
+    p = sub.add_parser("run", help="execute a new attempt of frozen runs")
+    p.add_argument("run", nargs="?", help="run ID, unique prefix or label")
+    p.add_argument("--plan", help="plan JSON from `fvspec plan --out`")
+    p.add_argument("--profile", help="execution profile name")
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("validate", help="re-check a published run from its files")
+    p.add_argument("run")
+    p.set_defaults(func=cmd_validate)
+
+    p = sub.add_parser("show", help="identities and attempts of a run")
+    p.add_argument("run")
+    p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("runs", help="list runs")
+    p.set_defaults(func=cmd_runs)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    # Shared option actions keep SUPPRESS defaults so a subcommand never resets a
+    # value given before it; fill the defaults here.
+    args.project = getattr(args, "project", None)
+    args.json = getattr(args, "json", False)
+    try:
+        return args.func(args)
+    except FvspecError as exc:
+        print(f"fvspec: error: {exc}", file=sys.stderr)
+        return 2

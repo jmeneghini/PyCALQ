@@ -186,3 +186,6 @@ cython_debug/
 .cursorignore
 .cursorindexingignore
 .idea/
+# fvspec pilot: generated run data never lives in the checkout
+fvspec/pilot/*/runs/
+fvspec/pilot/*/plans/
